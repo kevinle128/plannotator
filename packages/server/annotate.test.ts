@@ -1138,3 +1138,72 @@ describe("annotate server: approval notes", () => {
     }
   });
 });
+
+describe("annotate server: persistSession", () => {
+  let savedPort: string | undefined;
+  let savedRemote: string | undefined;
+
+  beforeEach(() => {
+    savedPort = process.env.PLANNOTATOR_PORT;
+    savedRemote = process.env.PLANNOTATOR_REMOTE;
+    delete process.env.PLANNOTATOR_PORT;
+    process.env.PLANNOTATOR_REMOTE = "0";
+  });
+
+  afterEach(() => {
+    if (savedPort === undefined) delete process.env.PLANNOTATOR_PORT;
+    else process.env.PLANNOTATOR_PORT = savedPort;
+    if (savedRemote === undefined) delete process.env.PLANNOTATOR_REMOTE;
+    else process.env.PLANNOTATOR_REMOTE = savedRemote;
+  });
+
+  test("persistSession: POST /api/exit does not resolve waitForDecision", async () => {
+    const server = await startAnnotateServer({
+      markdown: "# hi",
+      filePath: "doc.md",
+      htmlContent: MINIMAL_HTML,
+      gate: true,
+      persistSession: true,
+    });
+    try {
+      let settled = false;
+      const decision = server.waitForDecision().then((r) => {
+        settled = true;
+        return r;
+      });
+      const res = await fetch(`${server.url}/api/exit`, { method: "POST" });
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body).toEqual({ ok: true, keptAlive: true });
+      await Bun.sleep(50);
+      expect(settled).toBe(false);
+      // Approve still ends session
+      await fetch(`${server.url}/api/approve`, { method: "POST" });
+      await expect(decision).resolves.toMatchObject({ approved: true });
+    } finally {
+      server.stop();
+    }
+  });
+
+  test("stock: POST /api/exit resolves waitForDecision with exit: true", async () => {
+    const server = await startAnnotateServer({
+      markdown: "# hi",
+      filePath: "doc.md",
+      htmlContent: MINIMAL_HTML,
+      gate: true,
+    });
+    try {
+      const decision = server.waitForDecision();
+      const res = await fetch(`${server.url}/api/exit`, { method: "POST" });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true });
+      await expect(decision).resolves.toMatchObject({
+        exit: true,
+        feedback: "",
+        annotations: [],
+      });
+    } finally {
+      server.stop();
+    }
+  });
+});

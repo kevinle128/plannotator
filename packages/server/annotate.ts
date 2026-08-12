@@ -86,6 +86,11 @@ export interface AnnotateServerOptions {
   sourceConverted?: boolean;
   /** Enable review-gate UX: adds an Approve button alongside Close/Send Annotations */
   gate?: boolean;
+  /**
+   * When true, POST /api/exit (Close) keeps the server alive and does not
+   * resolve waitForDecision. Approve and Send Annotations still end the session.
+   */
+  persistSession?: boolean;
   /** Whether this transport can deliver feedback attached to an approval. */
   approvalNotesSupported?: boolean;
   /** Raw HTML content for direct iframe rendering. */
@@ -150,6 +155,7 @@ export async function startAnnotateServer(
     shareBaseUrl,
     pasteApiUrl,
     gate = false,
+    persistSession = false,
     approvalNotesSupported = false,
     rawHtml,
     renderHtml = false,
@@ -696,6 +702,9 @@ export async function startAnnotateServer(
 
           // API: Exit annotation session without feedback
           if (url.pathname === "/api/exit" && req.method === "POST") {
+            if (persistSession) {
+              return Response.json({ ok: true, keptAlive: true });
+            }
             deleteDraft(draftKey, readDraftGenerationFromUrl(req));
             resolveDecision({ feedback: "", annotations: [], exit: true });
             return Response.json({ ok: true });
