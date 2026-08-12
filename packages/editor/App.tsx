@@ -2993,16 +2993,31 @@ const App: React.FC = () => {
     handleAnnotateApprove();
   };
 
-  // Exit annotation session without sending feedback
+  // Exit annotation session without sending feedback.
+  // With --persist-session the server returns keptAlive and stays up for
+  // teammates; skip the terminal "Session Closed" overlay so the tab is not
+  // treated as a dead process.
   const handleAnnotateExit = useCallback(async () => {
     setIsExiting(true);
     try {
       const res = await fetch(withDraftGeneration('/api/exit'), { method: 'POST' });
-      if (res.ok) {
-        setSubmitted('exited');
-      } else {
-        throw new Error('Failed to exit');
+      if (!res.ok) throw new Error('Failed to exit');
+
+      let keptAlive = false;
+      try {
+        const body = (await res.json()) as { keptAlive?: unknown };
+        keptAlive = body?.keptAlive === true;
+      } catch {
+        // Non-JSON bodies still mean a successful stock exit.
       }
+
+      if (keptAlive) {
+        setIsExiting(false);
+        toast.success('Left session — server still running. You can close this tab.');
+        return;
+      }
+
+      setSubmitted('exited');
     } catch {
       setIsExiting(false);
     }

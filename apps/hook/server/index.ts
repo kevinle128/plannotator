@@ -208,6 +208,11 @@ if (cliNoJina) args.splice(noJinaIdx, 1);
 const gateIdx = args.indexOf("--gate");
 let gateFlag = gateIdx !== -1;
 if (gateFlag) args.splice(gateIdx, 1);
+// --persist-session: Close keeps the annotate server alive (team shared live
+// sessions). Approve and Send Annotations still end the session as stock.
+const persistIdx = args.indexOf("--persist-session");
+const persistSession = persistIdx !== -1;
+if (persistSession) args.splice(persistIdx, 1);
 const jsonIdx = args.indexOf("--json");
 const jsonFlag = jsonIdx !== -1;
 if (jsonFlag) args.splice(jsonIdx, 1);
@@ -914,7 +919,7 @@ if (args[0] === "sessions") {
 
   const rawFilePath = args[1];
   if (!rawFilePath) {
-    exitAnnotateStartupFailure("Usage: plannotator annotate <file.md | file.txt | file.html | https://... | folder/>  [--markdown] [--no-jina] [--gate] [--json] [--hook] [--require-approval] [--result-file <path>]");
+    exitAnnotateStartupFailure("Usage: plannotator annotate <file.md | file.txt | file.html | https://... | folder/>  [--markdown] [--no-jina] [--gate] [--json] [--hook] [--persist-session] [--require-approval] [--result-file <path>]");
   }
 
   // Primary resolution strips the `@` reference marker; rawFilePath is
@@ -1062,6 +1067,7 @@ if (args[0] === "sessions") {
     shareBaseUrl,
     pasteApiUrl,
     gate: gateFlag,
+    persistSession,
     approvalNotesSupported: supportsAnnotateApprovalNotes({
       gate: gateFlag,
       json: jsonFlag,
@@ -1266,6 +1272,7 @@ if (args[0] === "sessions") {
     shareBaseUrl,
     pasteApiUrl,
     gate: gateFlag,
+    persistSession,
     approvalNotesSupported: supportsAnnotateApprovalNotes({
       gate: gateFlag,
       json: jsonFlag,
@@ -1767,6 +1774,7 @@ if (args[0] === "sessions") {
     sharingEnabled,
     shareBaseUrl,
     gate: gateFlag,
+    persistSession,
     approvalNotesSupported: supportsAnnotateApprovalNotes({
       gate: gateFlag,
       json: jsonFlag,
