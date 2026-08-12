@@ -6,6 +6,54 @@ export interface ParsedStrictAnnotateOptions {
   remainingArgs: string[];
 }
 
+export interface ParsedUninstallOptions {
+  purge: boolean;
+  yes: boolean;
+  dryRun: boolean;
+}
+
+/**
+ * Parse the deliberately small, non-overlapping uninstall flag surface.
+ */
+export function parseUninstallOptions(
+  args: readonly string[],
+): ParsedUninstallOptions {
+  let purge = false;
+  let yes = false;
+  let dryRun = false;
+
+  for (const arg of args) {
+    if (arg === "--purge") {
+      if (purge) throw new Error("--purge may only be specified once");
+      purge = true;
+    } else if (arg === "--yes" || arg === "-y") {
+      if (yes) throw new Error("--yes/-y may only be specified once");
+      yes = true;
+    } else if (arg === "--dry-run") {
+      if (dryRun) throw new Error("--dry-run may only be specified once");
+      dryRun = true;
+    } else {
+      throw new Error(`Unknown uninstall option: ${arg}`);
+    }
+  }
+
+  return { purge, yes, dryRun };
+}
+
+/**
+ * Normal uninstall accepts y/yes. Purge intentionally requires an exact,
+ * explicit word so an accidental return key cannot destroy local data.
+ */
+export function isUninstallConfirmationAccepted(
+  answer: string,
+  purge: boolean,
+): boolean {
+  const normalized = answer.trim().toLowerCase();
+  return purge
+    ? normalized === "purge"
+    : normalized === "y" || normalized === "yes";
+}
+
 export function parseStrictAnnotateOptions(
   args: string[],
 ): ParsedStrictAnnotateOptions {
@@ -94,10 +142,12 @@ export function formatTopLevelHelp(): string {
     "  plannotator review [--git | --gitbutler] [PR_URL]",
     "  plannotator annotate <file.md | file.txt | file.html | https://... | folder/>  [--markdown] [--no-jina] [--gate] [--json] [--hook] [--persist-session] [--require-approval] [--result-file <path>]",
     "  plannotator annotate-last [--stdin] [--gate] [--json] [--hook]",
+    "  plannotator copilot-last [--gate] [--json] [--hook]",
     "  plannotator setup-goal <interview|facts> <bundle.json | -> [--json]",
     "  plannotator last",
     "  plannotator archive",
     "  plannotator sessions",
+    "  plannotator uninstall [--purge] [--yes] [--dry-run]",
     "  plannotator improve-context",
     "",
     "Run 'plannotator <command> --help' for command-specific usage.",
@@ -167,6 +217,19 @@ const SUBCOMMAND_HELP: Record<string, string> = {
     "  --json        Emit a structured decision JSON on stdout",
     "  --hook        Emit hook-native JSON (block/pass) for PostToolUse/Stop hooks",
   ].join("\n"),
+  "copilot-last": [
+    "Usage:",
+    "  plannotator copilot-last [--gate] [--json] [--hook]",
+    "",
+    "Annotate the last assistant message from the live GitHub Copilot CLI session,",
+    "read from its session-state events.jsonl. Normally invoked by the Copilot",
+    "plugin's /plannotator-last command.",
+    "",
+    "Options:",
+    "  --gate        Add an Approve button (review-gate UX)",
+    "  --json        Emit a structured decision JSON on stdout",
+    "  --hook        Emit hook-native JSON (block/pass) for PostToolUse/Stop hooks",
+  ].join("\n"),
   "setup-goal": [
     "Usage:",
     "  plannotator setup-goal <interview|facts> <bundle.json | -> [--json]",
@@ -201,6 +264,21 @@ const SUBCOMMAND_HELP: Record<string, string> = {
     "Options:",
     "  --open [N]    Reopen session #N (default 1) in the browser",
     "  --clean       Remove stale session entries",
+  ].join("\n"),
+  uninstall: [
+    "Usage:",
+    "  plannotator uninstall [--purge] [--yes | -y] [--dry-run]",
+    "",
+    "Remove Plannotator-installed components. Local plans, history, drafts,",
+    "settings, and other Plannotator data are preserved by default.",
+    "",
+    "Options:",
+    "  --purge       Also permanently delete known local Plannotator data",
+    "  --yes, -y     Skip the interactive confirmation (required without a TTY)",
+    "  --dry-run     Preview recognized removal work without changing anything",
+    "",
+    "Purge data is local-only: it is not stored on a Plannotator server and",
+    "cannot be recovered after purge. Unrecognized custom files are preserved.",
   ].join("\n"),
 };
 
@@ -239,6 +317,7 @@ export function formatInteractiveNoArgClarification(): string {
     "  plannotator last",
     "  plannotator archive",
     "  plannotator sessions",
+    "  plannotator uninstall",
     "",
     "Run 'plannotator --help' for top-level usage.",
   ].join("\n");
