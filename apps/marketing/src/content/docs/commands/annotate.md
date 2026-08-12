@@ -146,6 +146,12 @@ Emits hook-native JSON that works directly with Claude Code and Codex PostToolUs
 
 This is the recommended flag for hook integrations. If both `--hook` and `--json` are passed, `--hook` wins.
 
+### `--persist-session`
+
+When set, **Close** does not end the annotate server process (no decision is emitted).
+**Approve** and **Send Annotations** still end the session as usual.
+Use for team review on a shared live URL: teammates can leave without killing the owner's session.
+
 ### Stdout matrix
 
 | Flags | UX | Approve | Close | Send Annotations |
