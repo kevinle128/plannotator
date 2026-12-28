@@ -165,7 +165,8 @@ Agent receives structured feedback, acts on it
 | `packages/server/annotate.ts` | Annotate server implementation |
 | `packages/editor/App.tsx` | Frontend — detects `annotateMode`, adjusts UI |
 | `packages/ui/components/Viewer.tsx` | Markdown renderer + web-highlighter annotation |
-| `packages/ui/utils/parser.ts` | `parseMarkdownToBlocks()` and `exportAnnotations()` |
+| `packages/core/markdown-blocks.ts` | `parseMarkdownToBlocks()` (re-exported by `packages/ui/utils/parser.ts`) |
+| `packages/ui/utils/parser.ts` | `exportAnnotations()` |
 | `apps/hook/commands/plannotator-annotate.md` | Claude Code slash command definition |
 | `apps/opencode-plugin/commands/plannotator-annotate.md` | OpenCode slash command definition |
 
@@ -177,4 +178,4 @@ The annotate server respects the same environment variables as plan review:
 |----------|-------------|
 | `PLANNOTATOR_REMOTE` | Set to `1` / `true` for remote mode, `0` / `false` for local mode, or leave unset for SSH auto-detection (fixed port in remote mode; browser behavior depends on the environment) |
 | `PLANNOTATOR_PORT` | Fixed port (default: random locally, `19432` for remote) |
-| `PLANNOTATOR_BROWSER` | Custom browser to open the UI in |
+| `PLANNOTATOR_BROWSER` | Custom browser to open the UI in. `none` (also `false`, `0`, `off`, `no`, `true`, `1`, `:`) opens no browser at all; the session URL is always printed. |

@@ -1,0 +1,340 @@
+/**
+ * Giving a card to an agent on the Board against a REAL Inbox (its own process, tests/helpers/inbox-dom-server.ts), with
+ * a live agent session polling the bridge as a connection does, the window's own code (BoardPage) doing the calls.
+ *
+ * What regresses: an answer lost on the way and Try again sends a second message, a New card given to an agent that
+ * makes a second card or thread, or a message that names a card that does not exist.
+ *
+ * DOM-gated: runs under DOM_TESTS=1 (happy-dom), from tests/dom-test-list.txt.
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { InboxCardWire } from '@plannotator/core/inbox-types';
+import type { BoardPageProps } from './board/BoardPage';
+import { SERVER_SCRIPT } from '../../tests/helpers/inbox-dom-server-script';
+
+const hasDom = typeof document !== 'undefined';
+const { BoardPage } = (hasDom ? await import('./board/BoardPage') : {}) as typeof import('./board/BoardPage');
+const { SidebarProvider } = (hasDom ? await import('./shell/sidebar') : {}) as typeof import('./shell/sidebar');
+const { setPageSession } = (hasDom ? await import('./api') : {}) as typeof import('./api');
+
+type World = { project: string; stopped: string };
+
+let child: ReturnType<typeof Bun.spawn> | null = null;
+let port = 0;
+let worlds: World[] = [];
+let world: World;
+let index = 0;
+let dir: string | null = null;
+let root: Root | null = null;
+let savedFetch: typeof fetch;
+let reader: ReadableStreamDefaultReader<Uint8Array>;
+let buffered = '';
+/** The next request whose answer the test throws away after the server handled it (a lost answer). */
+let loseAnswerOf: { method: string; path: RegExp; op?: string | null } | null = null;
+/** The next request that fails before it reaches the server (nothing happens there). */
+let failBeforeOf: { method: string; path: RegExp } | null = null;
+/** Whether the window's read of the live sessions has been answered in this test. */
+let sessionsAnswered = false;
+
+function loopback(path: string, method = 'GET', body?: string): Promise<{ status: number; text: string }> {
+  return new Promise((done, fail) => {
+    // A browser adds the page's Origin to every POST (the window's press: isWindowRequest).
+    const req = request({ host: '127.0.0.1', port, path, method, headers: { 'Content-Type': 'application/json', Host: `127.0.0.1:${port}`, ...(method === 'POST' ? { Origin: `http://127.0.0.1:${port}` } : {}) } }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => done({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8') }));
+    });
+    req.on('error', fail);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+async function readLine(): Promise<Record<string, unknown>> {
+  while (!buffered.includes('\n')) {
+    const { value, done } = await reader.read();
+    if (done) throw new Error('the Inbox stopped');
+    buffered += new TextDecoder().decode(value);
+  }
+  const at = buffered.indexOf('\n');
+  const line = buffered.slice(0, at);
+  buffered = buffered.slice(at + 1);
+  return JSON.parse(line) as Record<string, unknown>;
+}
+
+async function ask(command: Record<string, unknown>): Promise<Record<string, unknown>> {
+  (child!.stdin as import('bun').FileSink).write(`${JSON.stringify(command)}\n`);
+  (child!.stdin as import('bun').FileSink).flush();
+  return readLine();
+}
+
+const get = async <T,>(path: string) => JSON.parse((await loopback(path)).text) as T;
+
+beforeAll(async () => {
+  if (!hasDom) return;
+  dir = realpathSync(mkdtempSync(join(tmpdir(), 'plannotator-inbox-board-send-dom-')));
+  // The Board is off by default: this person turned it on (config.json `inboxBoard`), so agents get the card action.
+  mkdirSync(join(dir, 'data'), { recursive: true });
+  writeFileSync(join(dir, 'data', 'config.json'), JSON.stringify({ inboxBoard: true }));
+  child = Bun.spawn(['bun', SERVER_SCRIPT, join(dir, 'data'), join(dir, 'projects'), '5'], {
+    env: { ...process.env, DOM_TESTS: '0', PLANNOTATOR_DATA_DIR: join(dir, 'data'), HOME: dir },
+    stdin: 'pipe',
+    stdout: 'pipe',
+    stderr: 'inherit',
+  });
+  reader = (child.stdout as ReadableStream<Uint8Array>).getReader();
+  const started = (await readLine()) as { port: number; worlds: World[] };
+  port = started.port;
+  worlds = started.worlds;
+  // The page session App's first list read sets: the Board is drawn here without App.
+  setPageSession((await get<{ serverSession: string }>('/api/inbox/health')).serverSession);
+});
+
+afterAll(async () => {
+  if (!hasDom) return;
+  child?.kill();
+  await child?.exited;
+  child = null;
+  if (dir) rmSync(dir, { recursive: true, force: true });
+  dir = null;
+});
+
+beforeEach(() => {
+  if (!hasDom) return;
+  world = worlds[index]!;
+  index += 1;
+  savedFetch = globalThis.fetch;
+  sessionsAnswered = false;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    const method = init?.method ?? 'GET';
+    if (failBeforeOf && failBeforeOf.method === method && failBeforeOf.path.test(path)) {
+      failBeforeOf = null;
+      throw new TypeError('Failed to fetch');
+    }
+    const answer = await loopback(path, method, init?.body ? String(init.body) : undefined);
+    if (method === 'GET' && path.startsWith('/api/inbox/sessions')) sessionsAnswered = true;
+    if (loseAnswerOf && loseAnswerOf.method === method && loseAnswerOf.path.test(path) && (!loseAnswerOf.op || String(init?.body).includes(`"op":"${loseAnswerOf.op}"`))) {
+      loseAnswerOf = null;
+      throw new TypeError('Failed to fetch');
+    }
+    return new Response(answer.text, { status: answer.status, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+});
+
+afterEach(() => {
+  if (!hasDom) return;
+  act(() => root?.unmount());
+  root = null;
+  globalThis.fetch = savedFetch;
+  loseAnswerOf = null;
+  failBeforeOf = null;
+  document.body.innerHTML = '';
+});
+
+async function until(check: () => boolean | Promise<boolean>, what: string) {
+  for (let i = 0; i < 100; i++) {
+    if (await check()) return;
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+/** The Board as App draws it, over the real Inbox: the cards, the projects, the opened card. */
+async function drawBoard(openCard: string | null) {
+  const model = await get<NonNullable<BoardPageProps['model']>>('/api/inbox/cards');
+  const { projects } = await get<{ projects: BoardPageProps['projects'] }>('/api/inbox/projects');
+  const host = document.createElement('div');
+  host.className = 'pn-inbox';
+  document.body.appendChild(host);
+  root = createRoot(host);
+  const props: BoardPageProps = {
+    view: 'lanes',
+    mcpCommand: null,
+    claimIntro: false,
+    model,
+    error: null,
+    visitLook: model.seen_seq ?? null,
+    handled: new Set(),
+    projects,
+    defaultProject: world.project,
+    home: null,
+    phone: false,
+    openCard,
+    onOpenCard: () => {},
+    rowOf: () => null,
+    onView: () => {},
+    onMove: async () => null,
+    onChanged: () => {},
+    onSeeDrops: () => {},
+    onOpenThread: () => {},
+  };
+  act(() => root!.render(<SidebarProvider><BoardPage {...props} /></SidebarProvider>));
+}
+
+const cardsTitled = async (title: string) => (await get<{ cards: InboxCardWire[] }>('/api/inbox/cards')).cards.filter((c) => c.title === title);
+
+const press = async (selector: string, what: string) => {
+  await until(() => !!document.querySelector(selector), what);
+  await act(async () => document.querySelector<HTMLElement>(selector)!.click());
+};
+const agentRow = (session: string) => `[data-compose-session="${session}"]`;
+const given = async (session: string, id: string) => {
+  const { commands } = (await ask({ poll: { session, body: {} } })) as { commands: { type: string; body: string; thread_id: string }[] };
+  return commands.filter((c) => c.body.includes(`Board card ${id}`));
+};
+
+test.if(hasDom)('a card given to a live agent: whichever answer is lost, Try again and it has one message', async () => {
+  const session = `ses_a${index - 1}`;
+  await ask({ poll: { session, body: {} } });
+  const { carded } = (await ask({ card: { project: world.project, session, title: 'Retry budget', say: 'Not started', thread: world.stopped } })) as { carded: string };
+  await drawBoard(carded);
+  await press('[data-card-give]', 'Give to an agent');
+  // The choice lands, its answer lost; then the message's.
+  loseAnswerOf = { method: 'POST', path: new RegExp(`^/api/inbox/cards/${carded}$`), op: 'route' };
+  await press(agentRow(session), 'the live agent');
+  await press('[data-card-panel] [data-card-try-again]', 'Try again after the choice');
+  await until(() => !!document.querySelector('[data-card-panel] [data-card-try-again]') || loseAnswerOf === null, 'the choice tried again');
+  await until(async () => (await cardsTitled('Retry budget'))[0]?.sent != null, 'the card given');
+  const [card] = await cardsTitled('Retry budget');
+  expect(card!.column).toBe('in_progress');
+  expect(card!.sent).toMatchObject({ to: { session }, thread_id: world.stopped });
+  const thread = await get<{ thread: { messages: { author: { kind: string }; body: string }[] } }>(`/api/inbox/threads/${world.stopped}`);
+  expect(thread.thread.messages.filter((m) => m.author.kind === 'person' && m.body.includes(carded))).toHaveLength(1);
+  expect(await given(session, carded)).toHaveLength(1);
+});
+
+test.if(hasDom)('New card given to an agent, the message’s answer lost: one card, one thread, and it is that agent’s', async () => {
+  const session = `ses_a${index - 1}`;
+  await ask({ poll: { session, body: {} } });
+  await drawBoard(null);
+  act(() => document.querySelector<HTMLButtonElement>('[data-board-new]')!.click());
+  await until(() => !!document.querySelector('[data-new-card-title]'), 'New card');
+  await typeTitle('Given from New card');
+  await until(() => sessionsAnswered, 'the live sessions read');
+  await press('dialog [data-card-give]', 'Give to an agent');
+  loseAnswerOf = { method: 'POST', path: /^\/api\/inbox\/messages$/ };
+  await press(agentRow(session), 'the live agent');
+  await until(() => !document.querySelector('[data-new-card-title]'), 'the dialog closed');
+  await until(async () => (await cardsTitled('Given from New card'))[0]?.sent != null, 'the card given');
+  const cards = await cardsTitled('Given from New card');
+  expect(cards).toHaveLength(1);
+  expect(cards[0]!.sent).toMatchObject({ to: { session } });
+  const mine = await given(session, cards[0]!.id);
+  expect(mine.map((c) => c.thread_id)).toEqual([cards[0]!.sent!.thread_id]);
+});
+
+// What regresses: the answer to the create is lost, the person fixes the title, and every retry is
+// refused `idempotency_key_reused` (the same key with other words), or a retry makes a second card.
+test.if(hasDom)('New card into Backlog: the answer lost, the title edited, then Add again makes one card, with the new title', async () => {
+  await drawBoard(null);
+  act(() => document.querySelector<HTMLButtonElement>('[data-board-new]')!.click());
+  await until(() => !!document.querySelector('[data-new-card-title]'), 'New card');
+  const type = async (value: string) => {
+    const title = document.querySelector<HTMLInputElement>('[data-new-card-title]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(title, value);
+      title.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+  await type('Retry me, first words');
+  loseAnswerOf = { method: 'POST', path: /^\/api\/inbox\/cards$/ };
+  const add = () => [...document.querySelectorAll<HTMLButtonElement>('[data-new-card-add]')].at(-1)!;
+  await act(async () => add().click());
+  await until(() => !!document.querySelector('[data-new-card-error]'), 'the error');
+  // The server made it; the window never heard.
+  expect(await cardsTitled('Retry me, first words')).toHaveLength(1);
+  await type('Retry me, better words');
+  await act(async () => add().click());
+  await until(() => !document.querySelector('[data-new-card-title]'), 'the dialog closed');
+  expect(await cardsTitled('Retry me, first words')).toHaveLength(0);
+  const cards = await cardsTitled('Retry me, better words');
+  expect(cards).toHaveLength(1);
+  expect(cards[0]!.column).toBe('backlog');
+});
+
+/** New card's title field, typed into. */
+async function typeTitle(value: string) {
+  const title = document.querySelector<HTMLInputElement>('[data-new-card-title]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(title, value);
+    title.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+/** New card's project menu: pick another project (by id). */
+async function pickProject(id: string) {
+  const trigger = document.querySelector<HTMLElement>('[data-new-card-project]')!;
+  await act(async () => {
+    trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }));
+    trigger.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+    trigger.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, pointerType: 'mouse' }));
+    trigger.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }));
+    trigger.click();
+  });
+  const { projects } = await get<{ projects: { id: string; name: string }[] }>('/api/inbox/projects');
+  const name = projects.find((p) => p.id === id)!.name;
+  await until(() => [...document.querySelectorAll('[role="menuitem"]')].some((el) => el.textContent?.trim() === name), 'the project menu');
+  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.trim() === name)!;
+  await act(async () => item.click());
+  await until(() => document.querySelector('[data-new-card-project]')?.getAttribute('data-new-card-project') === id, 'the project chosen');
+}
+
+const addButton = () => [...document.querySelectorAll<HTMLButtonElement>('[data-new-card-add]')].at(-1)!;
+async function addExpectingError() {
+  await act(async () => addButton().click());
+  await until(() => !!document.querySelector('[data-new-card-error]'), 'the error');
+}
+
+// What regresses: the answer lost, the project changed, and the old card's drop fails (two live cards),
+// or its drop landed with the answer lost and every retry is refused for dropping a dropped card.
+test.if(hasDom)('New card: the answer lost, the project changed, the drop failing then its answer lost: one live card, in the new project', async () => {
+  const other = worlds.find((w) => w.project !== world.project)!.project;
+  await drawBoard(null);
+  act(() => document.querySelector<HTMLButtonElement>('[data-board-new]')!.click());
+  await until(() => !!document.querySelector('[data-new-card-title]'), 'New card');
+  await typeTitle('Moved after a lost answer');
+  loseAnswerOf = { method: 'POST', path: /^\/api\/inbox\/cards$/ };
+  await addExpectingError();
+  expect((await cardsTitled('Moved after a lost answer')).map((c) => c.project_id)).toEqual([world.project]);
+  await pickProject(other);
+  // The old card's drop never reaches the server: nothing new is made beside it.
+  failBeforeOf = { method: 'POST', path: /^\/api\/inbox\/cards\/crd_/ };
+  await addExpectingError();
+  let cards = await cardsTitled('Moved after a lost answer');
+  expect(cards.map((c) => [c.project_id, c.column])).toEqual([[world.project, 'backlog']]);
+  // The drop lands, its answer lost.
+  loseAnswerOf = { method: 'POST', path: /^\/api\/inbox\/cards\/crd_/ };
+  await addExpectingError();
+  // Then Add works: the dropped card is not dropped again, and one card stands, in the new project.
+  await act(async () => addButton().click());
+  await until(() => !document.querySelector('[data-new-card-title]'), 'the dialog closed');
+  cards = await cardsTitled('Moved after a lost answer');
+  const live = cards.filter((c) => c.column !== 'dropped');
+  expect(live.map((c) => [c.project_id, c.column])).toEqual([[other, 'backlog']]);
+  expect(cards.filter((c) => c.column === 'dropped').map((c) => c.project_id)).toEqual([world.project]);
+});
+
+test.if(hasDom)('New card: a first try that never reached the server, then another project: the card is made there only, nothing dropped', async () => {
+  const other = worlds.find((w) => w.project !== world.project)!.project;
+  await drawBoard(null);
+  act(() => document.querySelector<HTMLButtonElement>('[data-board-new]')!.click());
+  await until(() => !!document.querySelector('[data-new-card-title]'), 'New card');
+  await typeTitle('Never reached the server');
+  failBeforeOf = { method: 'POST', path: /^\/api\/inbox\/cards$/ };
+  await addExpectingError();
+  expect(await cardsTitled('Never reached the server')).toHaveLength(0);
+  await pickProject(other);
+  await act(async () => addButton().click());
+  await until(() => !document.querySelector('[data-new-card-title]'), 'the dialog closed');
+  const cards = await cardsTitled('Never reached the server');
+  expect(cards.map((c) => [c.project_id, c.column])).toEqual([[other, 'backlog']]);
+});

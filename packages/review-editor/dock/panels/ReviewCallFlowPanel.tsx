@@ -1,16 +1,19 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { CallFlowAdvert, CallFlowInstallStage, CallFlowNode } from '@plannotator/shared/call-flow-types';
 import { getCallFlowLanguage, type CallFlowLanguageId } from '@plannotator/shared/call-flow-languages';
 import type { CallFlowInstallController } from '../../hooks/useCallFlowInstall';
-import { Check, Copy, Info } from 'lucide-react';
+import { Popover } from '@base-ui/react/popover';
+import { Check, Info, Settings2, X } from 'lucide-react';
 import { Tooltip } from '@plannotator/ui/components/Tooltip';
-import { copyTextToClipboard } from '@plannotator/ui/utils/clipboard';
 import { useReviewState } from '../ReviewStateContext';
+import { useCallFlowNodeSource } from '../../hooks/useCallFlowNodeSource';
 import {
-  annotationSelectionForCallFlowNode,
   CallFlowTreeView,
   selectionForCallFlowNode,
 } from '../../components/CallFlowTreeView';
+import { CallFlowRawView } from '../../components/CallFlowRawView';
+import { CallTreeList } from '../../components/callTree/CallTreeList';
+import { callTreeFromEntry } from '@plannotator/shared/call-tree';
 import { formatCallFlowInstallSize } from '../../utils/callFlowPresentation';
 
 function errorMessage(error: Exclude<import('@plannotator/shared/call-flow-types').CallFlowResponse, { status: 'ok' }> | Error): string {
@@ -42,6 +45,91 @@ function installIncludesLanguage(
   languageId: CallFlowLanguageId,
 ): boolean {
   return status.state === 'running' && status.languageIds.includes(languageId);
+}
+
+function CallFlowLanguagesMenu({
+  languages,
+  installable,
+  install,
+}: {
+  readonly languages: NonNullable<CallFlowAdvert['languages']>;
+  readonly installable: boolean;
+  readonly install: CallFlowInstallController;
+}) {
+  const installed = languages.filter((language) => language.installed);
+  const installedSize = installed.reduce((total, language) => total + language.installSizeBytes, 0);
+  return (
+    <Popover.Root>
+      <Popover.Trigger render={
+        <button
+          type="button"
+          className="call-flow-languages-trigger"
+          aria-label={`Manage Call Flow languages. ${installed.length} of ${languages.length} installed.`}
+          aria-busy={install.status.state === 'running'}
+        />
+      }>
+        <Settings2 aria-hidden="true" size={14} strokeWidth={1.75} />
+        <span>Languages</span>
+        <span className="call-flow-languages-trigger-count">{installed.length}/{languages.length}</span>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner align="end" side="bottom" sideOffset={6} className="z-[110]">
+          <Popover.Popup
+            className="call-flow-languages-popover shadow-lg popover-enter"
+            aria-label="Call Flow language support"
+          >
+            <header className="call-flow-languages-popover-header">
+              <div>
+                <strong>Language support</strong>
+                <span>Install parsers ahead of the next review.</span>
+              </div>
+              <span>{formatCallFlowInstallSize(installedSize)} installed</span>
+            </header>
+            <ul aria-live="polite">
+              {languages.map((language) => {
+                const languageInstallError = installFailedForLanguage(install.status, language.id)
+                  ? install.status
+                  : undefined;
+                const languageInstalling = installIncludesLanguage(install.status, language.id);
+                const requirement = language.required
+                  ? `Needed for ${language.changedFiles} changed ${language.changedFiles === 1 ? 'file' : 'files'}`
+                  : 'Available';
+                return (
+                  <li key={language.id}>
+                    <span>
+                      <strong>{language.label}</strong>
+                      <small>
+                        {language.installed
+                          ? `Installed · ${formatCallFlowInstallSize(language.installSizeBytes)}`
+                          : `${requirement} · ${formatCallFlowInstallSize(language.installSizeBytes)}`}
+                      </small>
+                      {languageInstalling && <small className="call-flow-language-progress">Installing…</small>}
+                      {languageInstallError && (
+                        <small className="call-flow-language-error">Install failed: {languageInstallError.error}</small>
+                      )}
+                    </span>
+                    {!language.installed
+                      && language.kind === 'pack'
+                      && installable
+                      && !languageInstalling
+                      && (
+                      <button
+                        type="button"
+                        onClick={() => install.start([language.id])}
+                        disabled={install.status.state === 'running'}
+                      >
+                        {languageInstallError ? 'Retry' : 'Install'}
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
 }
 
 /**
@@ -105,7 +193,7 @@ export function CallFlowInstallFunnel({
           <strong>{status.error}</strong>
           <p>
             {isNodeInstallError(status.reason)
-              ? 'Install Node.js 22 or newer, make sure it is on PATH, then retry.'
+              ? 'Install Node.js 22.18 or newer, make sure it is on PATH, then retry.'
               : 'Nothing was changed. You can retry the install at any time.'}
           </p>
           <div className="call-flow-install-action">
@@ -137,7 +225,7 @@ export function CallFlowInstallFunnel({
           <p className="call-flow-install-disclosure">
             Installing <strong>{advert.installPlan.labels.join(', ')}</strong>,{' '}
             <strong>{formatCallFlowInstallSize(advert.installPlan.installSizeBytes)}</strong> on disk.
-            {' '}Requires Node.js 22 or newer. Other languages install automatically, only
+            {' '}Requires Node.js 22.18 or newer. Other languages install automatically, only
             when a review needs them.
           </p>
         )}
@@ -148,27 +236,28 @@ export function CallFlowInstallFunnel({
 
 export function ReviewCallFlowPanel() {
   const state = useReviewState();
+  const loadNodeSource = useCallFlowNodeSource(state);
   const analysis = state.callFlowAnalysis;
-  const [view, setView] = useState<'paths' | 'raw'>('paths');
-  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle');
-  const copyResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => () => {
-    if (copyResetTimer.current) clearTimeout(copyResetTimer.current);
-  }, []);
+  // The tab opens on the Call tree (owner, 2026-11-10, once the tree had search); Paths and Raw stay one click away.
+  const [view, setView] = useState<'paths' | 'tree' | 'raw'>('tree');
+  const callTreeRequest = state.callTreeRequest ?? null;
+  // A hunk's "Call tree" entry shows its tree here.
+  useEffect(() => {
+    if (callTreeRequest) setView('tree');
+  }, [callTreeRequest]);
+  const readyData = analysis.status === 'ready' ? analysis.data : null;
+  const entryDocs = useMemo(
+    () => (readyData ? readyData.trees.map((tree, index) => callTreeFromEntry(tree, index, { from: readyData.from, to: readyData.to })) : []),
+    [readyData],
+  );
+  const entryTrees = useMemo(() => entryDocs.map((doc) => ({ key: doc.rootPath, doc })), [entryDocs]);
 
   const openNode = (node: CallFlowNode) => {
     if (!node.file) return;
     state.openDiffFile(node.file);
     state.onLineSelection(selectionForCallFlowNode(node));
   };
-  const commentOnNode = (node: CallFlowNode) => {
-    if (!node.file) return;
-    const range = annotationSelectionForCallFlowNode(node);
-    if (!range) return;
-    state.onRequestLineAnnotation(node.file, range);
-  };
-
+  const openTreeNode = state.openCallTreeNode ?? openNode;
   if (!state.callFlowAdvert.available) {
     // The runtime-missing flavor of unavailable is the setup progress surface.
     // Unsupported views and the disabled state never offer the install.
@@ -233,31 +322,54 @@ export function ReviewCallFlowPanel() {
     installIncludesLanguage(state.callFlowInstall.status, languageId)
   ));
   const retrySkipped = () => state.callFlowInstall.start(skippedLanguageIds);
-  const copyRaw = async () => {
-    const copied = await copyTextToClipboard(data.raw);
-    setCopyState(copied ? 'copied' : 'error');
-    if (copyResetTimer.current) clearTimeout(copyResetTimer.current);
-    copyResetTimer.current = window.setTimeout(() => setCopyState('idle'), 1500);
-  };
   return (
     <div className="call-flow-panel">
       <div className="call-flow-shell">
         <header className="call-flow-header">
           <div>
-            <div className="call-flow-eyebrow">Inferred call paths</div>
-            <h2>{data.summary.changedNodes === 0 ? 'No changed call paths' : `${data.summary.changedNodes} changed path ${data.summary.changedNodes === 1 ? 'step' : 'steps'}`}</h2>
-            <p>{data.summary.entries} entr{data.summary.entries === 1 ? 'y' : 'ies'} · {data.summary.impactedFiles} impacted {data.summary.impactedFiles === 1 ? 'file' : 'files'}</p>
+            <h2>{data.summary.changedNodes === 0 ? 'No changed call paths' : 'Call paths'}</h2>
+            {/* The items are spaced by CSS gap; the hidden ", " keeps them apart when read aloud. */}
+            <p className="call-flow-summary">
+              {data.summary.added > 0 && (
+                <span className="call-flow-summary-item call-flow-summary-changed">
+                  <span className="call-flow-marker call-flow-marker-added" aria-hidden="true" />
+                  {data.summary.added.toLocaleString()} new
+                </span>
+              )}
+              {data.summary.removed > 0 && (
+                <span className="call-flow-summary-item call-flow-summary-changed">
+                  {data.summary.added > 0 && <span className="sr-only">, </span>}
+                  <span className="call-flow-marker call-flow-marker-removed" aria-hidden="true" />
+                  {data.summary.removed.toLocaleString()} removed
+                </span>
+              )}
+              <span className="call-flow-summary-item">
+                {(data.summary.added > 0 || data.summary.removed > 0) && <span className="sr-only">, </span>}
+                {data.summary.impactedFiles.toLocaleString()} {data.summary.impactedFiles === 1 ? 'file' : 'files'}
+              </span>
+              <span className="call-flow-summary-item">
+                <span className="sr-only">, </span>
+                {data.summary.entries.toLocaleString()} {data.summary.entries === 1 ? 'entry' : 'entries'}
+              </span>
+            </p>
           </div>
           <div className="call-flow-header-actions">
             <div className="call-flow-view-switch" aria-label="Call flow view">
+              <button type="button" aria-pressed={view === 'tree'} onClick={() => setView('tree')}>Call tree</button>
               <button type="button" aria-pressed={view === 'paths'} onClick={() => setView('paths')}>Paths</button>
               <button type="button" aria-pressed={view === 'raw'} onClick={() => setView('raw')}>Raw</button>
             </div>
+            {state.callFlowAdvert.languages && (
+              <CallFlowLanguagesMenu
+                languages={state.callFlowAdvert.languages}
+                installable={state.callFlowAdvert.installable}
+                install={state.callFlowInstall}
+              />
+            )}
             <Tooltip
               content={`Generated by CallDiff ${data.version}. Syntactic analysis of ${data.from} to ${data.to}; not a runtime trace.`}
               side="bottom"
               align="end"
-              delayDuration={250}
               wide
             >
               <button type="button" className="call-flow-info" aria-label="Call flow analysis details">
@@ -269,11 +381,15 @@ export function ReviewCallFlowPanel() {
 
         {view === 'paths' && (
           <div className="call-flow-legend" aria-label="Call-flow legend">
-            <span><b className="call-flow-status-added">+</b> added</span>
-            <span><b className="call-flow-status-removed">−</b> removed</span>
-            <span><b>·</b> unchanged context</span>
-            <span className="call-flow-legend-hint">Open a row or comment on a changed call.</span>
+            <span className="call-flow-legend-key">
+              <span className="call-flow-marker call-flow-marker-same" aria-hidden="true" /> unchanged
+            </span>
+            <span className="call-flow-legend-hint">Click a call to comment, Shift-click to add steps. Click a location to open it.</span>
           </div>
+        )}
+
+        {data.notice && (
+          <p className="call-flow-language-notice call-flow-scope-notice" role="status">{data.notice}</p>
         )}
 
         {data.skippedLanguages.length > 0 && (
@@ -305,17 +421,53 @@ export function ReviewCallFlowPanel() {
           </div>
         )}
 
-        {view === 'raw' ? (
-          <section className="call-flow-raw" aria-label="Raw call diff">
-            <div className="call-flow-raw-toolbar">
-              <span>Canonical CallDiff output</span>
-              <button type="button" onClick={() => void copyRaw()} aria-label="Copy raw call diff">
-                {copyState === 'copied' ? <Check aria-hidden="true" size={14} /> : <Copy aria-hidden="true" size={14} />}
-                {copyState === 'copied' ? 'Copied' : copyState === 'error' ? 'Copy failed' : 'Copy'}
-              </button>
+        {view === 'tree' && callTreeRequest ? (
+          <CallTreeList
+            key={`${callTreeRequest.doc.rootPath}:${callTreeRequest.token}`}
+            trees={[{
+              key: callTreeRequest.doc.rootPath,
+              doc: callTreeRequest.doc,
+              ...(state.returnFromCallTree ? { onBack: state.returnFromCallTree } : {}),
+              autoFocus: true,
+              headerAccessory: state.clearCallTreeRequest && (
+                <button
+                  type="button"
+                  className="call-flow-icon-button"
+                  aria-label="Close"
+                  title="Close"
+                  onClick={state.clearCallTreeRequest}
+                >
+                  <X aria-hidden="true" size={14} />
+                </button>
+              ),
+            }]}
+            onOpen={openTreeNode}
+            loadNodeSource={loadNodeSource}
+            onAnnotateTargets={state.onAddCallFlowAnnotation}
+            findShortcutActive={state.isCallFlowActive}
+          />
+        ) : view === 'tree' ? (
+          data.trees.length === 0 ? (
+            <div className="call-flow-empty">
+              <span className="call-flow-empty-kicker">Snapshots match structurally</span>
+              <strong>{data.message ?? 'CallDiff found no changed call paths.'}</strong>
+              <p>This is syntactic call analysis; the ordinary and semantic diffs may still contain changes.</p>
             </div>
-            <pre tabIndex={0}>{data.raw}</pre>
-          </section>
+          ) : (
+            <CallTreeList
+              trees={entryTrees}
+              onOpen={openTreeNode}
+              loadNodeSource={loadNodeSource}
+              onAnnotateTargets={state.onAddCallFlowAnnotation}
+              findShortcutActive={state.isCallFlowActive}
+            />
+          )
+        ) : view === 'raw' ? (
+          <CallFlowRawView
+            sections={[{ key: 'complete', raw: data.raw, rawLineStart: 1 }]}
+            onAnnotateTargets={state.onAddCallFlowAnnotation}
+            findShortcutActive={state.isCallFlowActive}
+          />
         ) : data.trees.length === 0 ? (
           <div className="call-flow-empty">
             <span className="call-flow-empty-kicker">Snapshots match structurally</span>
@@ -326,8 +478,10 @@ export function ReviewCallFlowPanel() {
           <CallFlowTreeView
             trees={data.trees}
             onOpenNode={openNode}
-            onCommentNode={commentOnNode}
+            loadNodeSource={loadNodeSource}
+            onAnnotateTargets={state.onAddCallFlowAnnotation}
             canInteractWithNode={state.isCallFlowNodeInPatch}
+            findShortcutActive={state.isCallFlowActive}
           />
         )}
 
@@ -338,49 +492,6 @@ export function ReviewCallFlowPanel() {
           </details>
         )}
 
-        {state.callFlowAdvert.languages && (
-          <details className="call-flow-languages">
-            <summary>
-              Languages · {formatCallFlowInstallSize(state.callFlowAdvert.languages.reduce(
-                (total, language) => total + (language.installed ? language.installSizeBytes : 0),
-                0,
-              ))} installed
-            </summary>
-            <ul>
-              {state.callFlowAdvert.languages.map((language) => {
-                const languageInstallError = installFailedForLanguage(state.callFlowInstall.status, language.id)
-                  ? state.callFlowInstall.status
-                  : undefined;
-                const languageInstalling = installIncludesLanguage(state.callFlowInstall.status, language.id);
-                return (
-                  <li key={language.id}>
-                    <span>
-                      <strong>{language.label}</strong>
-                      <small>{language.installed ? `Installed · ${formatCallFlowInstallSize(language.installSizeBytes)}` : formatCallFlowInstallSize(language.installSizeBytes)}</small>
-                      {languageInstalling && <small className="call-flow-language-progress">Installing…</small>}
-                      {languageInstallError && (
-                        <small className="call-flow-language-error">Install failed: {languageInstallError.error}</small>
-                      )}
-                    </span>
-                    {!language.installed
-                      && language.kind === 'pack'
-                      && state.callFlowAdvert.installable
-                      && !languageInstalling
-                      && (
-                      <button
-                        type="button"
-                        onClick={() => state.callFlowInstall.start([language.id])}
-                        disabled={state.callFlowInstall.status.state === 'running'}
-                      >
-                        {languageInstallError ? 'Retry' : 'Install'}
-                      </button>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          </details>
-        )}
       </div>
     </div>
   );

@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { parseAnnotateArgs } from "./annotate-args";
+import { annotateTargetWords, parseAnnotateArgs } from "./annotate-args";
 
 describe("parseAnnotateArgs", () => {
   test("path only", () => {
@@ -12,6 +12,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -25,6 +27,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -38,6 +42,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -51,6 +57,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -64,6 +72,17 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
+    });
+  });
+
+  test("words inherited from Object are part of a filename, not flags", () => {
+    const path = "JS constructor notes.md";
+    expect(parseAnnotateArgs(`"${path}" --gate`)).toMatchObject({ filePath: path, rawFilePath: path, gate: true });
+    expect(parseAnnotateArgs("JS toString notes.md --static", { liveFlags: true })).toMatchObject({
+      filePath: "JS toString notes.md",
+      static: true,
     });
   });
 
@@ -77,6 +96,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -96,6 +117,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -109,6 +132,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -122,6 +147,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -135,6 +162,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -148,6 +177,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: true,
+      app: false,
+      static: false,
     });
   });
 
@@ -161,6 +192,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: true,
+      app: false,
+      static: false,
     });
   });
 
@@ -174,6 +207,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -187,6 +222,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -200,6 +237,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -213,6 +252,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -232,6 +273,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -245,6 +288,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -258,6 +303,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -271,6 +318,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -289,6 +338,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -302,6 +353,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -315,6 +368,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -328,6 +383,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -346,6 +403,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -359,6 +418,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -372,6 +433,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -385,6 +448,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -398,6 +463,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: true,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -411,6 +478,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: true,
       renderMarkdown: false,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -424,6 +493,8 @@ describe("parseAnnotateArgs", () => {
       renderHtml: false,
       renderMarkdown: true,
       noJina: false,
+      app: false,
+      static: false,
     });
   });
 
@@ -437,6 +508,57 @@ describe("parseAnnotateArgs", () => {
       renderHtml: true,
       renderMarkdown: true,
       noJina: false,
+      app: false,
+      static: false,
     });
+  });
+});
+
+describe("parseAnnotateArgs: live flags (--app / --static)", () => {
+  test("recognized only when the host opts in via liveFlags", () => {
+    const parsed = parseAnnotateArgs("http://localhost:5173 --app", { liveFlags: true });
+    expect(parsed.filePath).toBe("http://localhost:5173");
+    expect(parsed.app).toBe(true);
+    expect(parsed.static).toBe(false);
+
+    const staticParsed = parseAnnotateArgs("--static http://localhost:5173", { liveFlags: true });
+    expect(staticParsed.filePath).toBe("http://localhost:5173");
+    expect(staticParsed.static).toBe(true);
+    expect(staticParsed.app).toBe(false);
+  });
+
+  test("without liveFlags the tokens stay in the path (honest unsupported-flag error downstream)", () => {
+    // A host that cannot act on --app must not silently strip it: leaving the
+    // token in the path preserves the legacy "File not found: --app ..."
+    // failure instead of quietly ignoring the user's flag.
+    const parsed = parseAnnotateArgs("http://localhost:5173 --app");
+    expect(parsed.filePath).toBe("http://localhost:5173 --app");
+    expect(parsed.app).toBe(false);
+    expect(parsed.static).toBe(false);
+  });
+});
+
+describe("annotateTargetWords", () => {
+  // Failure caught: a slash command's words reaching the CLI as one path
+  // (". notes.md"), a quoted path with spaces split apart, or a flag word
+  // passed on as a target.
+  test("splits like a shell, quotes group, known flags are dropped", () => {
+    expect(annotateTargetWords(". notes.md --gate")).toEqual([".", "notes.md"]);
+    expect(annotateTargetWords('"my notes.md" \'b c.md\' --markdown')).toEqual(["my notes.md", "b c.md"]);
+  });
+
+  // Failure caught: an apostrophe in prose swallowing the rest of the line
+  // into one word, or a Windows path losing its separators.
+  test("an unterminated quote is prose, and backslashes are kept", () => {
+    expect(annotateTargetWords("notes.md it's the spec")).toEqual(["notes.md", "it's", "the", "spec"]);
+    // Two apostrophes once grouped "s notes.md don" into one word, hiding the file.
+    expect(annotateTargetWords("it's notes.md don't touch it")).toEqual(["it's", "notes.md", "don't", "touch", "it"]);
+    expect(annotateTargetWords("'my notes.md' it's fine")).toEqual(["my notes.md", "it's", "fine"]);
+    expect(annotateTargetWords("C:\\docs\\a.md please")).toEqual(["C:\\docs\\a.md", "please"]);
+  });
+
+  test("live flags are dropped only where the host recognizes them", () => {
+    expect(annotateTargetWords("--app http://localhost:3000")).toEqual(["--app", "http://localhost:3000"]);
+    expect(annotateTargetWords("--app http://localhost:3000", { liveFlags: true })).toEqual(["http://localhost:3000"]);
   });
 });

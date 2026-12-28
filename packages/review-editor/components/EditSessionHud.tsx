@@ -35,6 +35,7 @@ export const EditSessionHud: React.FC<EditSessionHudProps> = ({
   return (
     <div
       className="flex flex-shrink-0 items-center gap-2 border-b border-warning/20 bg-warning/5 px-3 py-1 text-xs"
+      data-history-owner="edit-session"
       data-testid="edit-session-hud"
       onClick={(e) => e.stopPropagation()}
     >
@@ -45,7 +46,7 @@ export const EditSessionHud: React.FC<EditSessionHudProps> = ({
         Editing
       </span>
       <span
-        className="rounded border border-border/60 px-1 py-px text-[9px] font-medium uppercase tracking-wide text-muted-foreground/70"
+        className="rounded border border-border/60 px-1 py-px text-xs font-medium text-muted-foreground/70"
         title="Edit Code to Suggest is experimental"
       >
         Experimental

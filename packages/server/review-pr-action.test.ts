@@ -42,8 +42,9 @@ function makeTempDir(prefix: string): string {
 }
 
 async function withReviewServer(
-  submit: () => Promise<PRReviewSubmissionResult>,
+  submit: (...args: unknown[]) => Promise<PRReviewSubmissionResult>,
   run: (url: string) => Promise<void>,
+  options: { agentOnly?: boolean } = {},
 ): Promise<void> {
   process.env.PLANNOTATOR_AI = 'disabled';
   process.env.PLANNOTATOR_DATA_DIR = makeTempDir('plannotator-pr-action-data-');
@@ -53,7 +54,8 @@ async function withReviewServer(
     gitRef: 'MR !7',
     htmlContent: '<!doctype html><html><body>review</body></html>',
     prMetadata,
-    prReviewSubmitter: async () => submit(),
+    prReviewSubmitter: async (...args) => submit(...args),
+    ...options,
   });
   try {
     await run(server.url);
@@ -87,6 +89,37 @@ afterEach(() => {
 });
 
 describe('Bun /api/pr-action submission contract', () => {
+  test('--agent-only refuses every review event before the platform is reached, and tells the page', async () => {
+    let submitted = 0;
+    await withReviewServer(
+      async () => {
+        submitted += 1;
+        return { status: 'complete' };
+      },
+      async (url) => {
+        for (const action of ['approve', 'comment', 'request_changes']) {
+          const response = await fetch(`${url}/api/pr-action`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action, body: 'Overall review', fileComments: [fileComment] }),
+          });
+          expect(response.status).toBe(403);
+          expect(await response.json()).toMatchObject({ code: 'agent_only' });
+        }
+        // A tab of an earlier session still gets its reload prompt.
+        const stale = await fetch(`${url}/api/pr-action`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'comment', body: '', fileComments: [], serverSession: 'earlier' }),
+        });
+        expect(stale.status).toBe(409);
+        expect(submitted).toBe(0);
+        expect(await (await fetch(`${url}/api/diff`)).json()).toMatchObject({ agentOnly: true, prMetadata: { iid: 7 } });
+      },
+      { agentOnly: true },
+    );
+  });
+
   test('returns complete success', async () => {
     await withReviewServer(
       async () => ({ status: 'complete' }),
@@ -144,5 +177,76 @@ describe('Bun /api/pr-action submission contract', () => {
         });
       },
     );
+  });
+
+  test('forwards well-formed file-level comments to the submitter (#1599)', async () => {
+    let received: unknown;
+    await withReviewServer(
+      async (...args) => {
+        received = args[5];
+        return { status: 'complete' };
+      },
+      async (url) => {
+        const response = await fetch(`${url}/api/pr-action`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'comment',
+            body: 'Overall review',
+            fileComments: [],
+            fileLevelComments: [
+              { path: 'src/failing.ts', body: 'Split this file.' },
+              { path: '', body: 'no path' },
+              { path: 'src/x.ts', body: '   ' },
+              'garbage',
+            ],
+          }),
+        });
+        expect(response.status).toBe(200);
+      },
+    );
+    expect(received).toEqual([{ path: 'src/failing.ts', body: 'Split this file.' }]);
+  });
+
+  // #1611: the review event reaches the submitter, and a malformed one is
+  // refused instead of silently posting a neutral comment.
+  test('passes request_changes through to the submitter', async () => {
+    let received: unknown;
+    await withReviewServer(
+      async (...args) => {
+        received = args[2];
+        return { status: 'complete' };
+      },
+      async (url) => {
+        const response = await fetch(`${url}/api/pr-action`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'request_changes', body: 'Please fix', fileComments: [fileComment] }),
+        });
+        expect(response.status).toBe(200);
+      },
+    );
+    expect(received).toBe('request_changes');
+  });
+
+  test('refuses an unknown action with 400 and never submits', async () => {
+    let calls = 0;
+    await withReviewServer(
+      async () => {
+        calls += 1;
+        return { status: 'complete' };
+      },
+      async (url) => {
+        for (const action of ['REQUEST_CHANGES', 'reject', undefined]) {
+          const response = await fetch(`${url}/api/pr-action`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action, body: 'x', fileComments: [] }),
+          });
+          expect(response.status).toBe(400);
+        }
+      },
+    );
+    expect(calls).toBe(0);
   });
 });

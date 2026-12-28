@@ -139,6 +139,18 @@ function list(): HTMLElement {
   return el;
 }
 
+function clippingAncestor(el: HTMLElement): HTMLElement | null {
+  let ancestor = el.parentElement;
+  while (ancestor && ancestor !== document.body) {
+    const style = window.getComputedStyle(ancestor);
+    const clipsOverflow = [style.overflow, style.overflowX, style.overflowY]
+      .some((value) => /^(auto|clip|hidden|scroll)$/.test(value));
+    if (clipsOverflow) return ancestor;
+    ancestor = ancestor.parentElement;
+  }
+  return null;
+}
+
 function makeRect(top: number, bottom: number): DOMRect {
   return {
     x: 100,
@@ -208,6 +220,15 @@ function assertMenuInsideViewport(): { direction: string; maxListHeight: number 
 }
 
 describe('SkillReferenceMenu adaptive placement', () => {
+  test.skipIf(!hasDom)(
+    'the menu escapes the comment card overflow instead of being clipped at its edge',
+    async () => {
+      await mountPopover();
+      await type(textarea(), '$');
+      expect(clippingAncestor(menu()) === null).toBe(true);
+    },
+  );
+
   test.skipIf(!hasDom)(
     'THE bug: composer near the top of the viewport opens the menu BELOW, on screen',
     async () => {
@@ -300,7 +321,7 @@ describe('SkillReferenceMenu adaptive placement', () => {
     },
   );
 
-  test.skipIf(!hasDom)('a window resize recomputes placement and re-clamps', async () => {
+  test.skipIf(!hasDom)('a keyboard-short viewport promotes the anchored composer to its bounded overlay', async () => {
     setInnerHeight(768);
     await mountPopover();
     const el = textarea();
@@ -308,12 +329,14 @@ describe('SkillReferenceMenu adaptive placement', () => {
     stubGeometry({ top: 150, bottom: 250 });
     await remeasure();
     expect(assertMenuInsideViewport().direction).toBe('below'); // 504px below fits the cap
-    // Shrink the window: below collapses to 56px, above (136px) is roomier.
+    // Below the shared 420px keyboard threshold, the entire anchored composer
+    // yields to its existing expanded overlay instead of preserving a tiny,
+    // menu-clamped popover.
     setInnerHeight(320);
     await remeasure();
-    const { direction, maxListHeight } = assertMenuInsideViewport();
-    expect(direction).toBe('above');
-    expect(maxListHeight).toBe(150 - GAP - MARGIN);
+    await act(async () => new Promise(resolve => requestAnimationFrame(() => resolve(undefined))));
+    expect(document.querySelector('.pn-visible-viewport-overlay')).not.toBeNull();
+    expect(document.querySelector('button[title="Collapse"]')).toBeNull();
   });
 
   test.skipIf(!hasDom)('a scroll recomputes placement (capture listener, like the popover)', async () => {
@@ -434,4 +457,16 @@ describe('SkillReferenceMenu adaptive placement', () => {
       expect(direction).toBe('below');
     },
   );
+});
+
+describe('computeMenuPlacement with a reading that is not a number', () => {
+  // A host's boundary or cap read mid-rotation can be NaN; NaN never equals itself, so a NaN height
+  // made the equality-guarded setPlacement re-render forever (React error 185: the Inbox went blank).
+  test.skipIf(!hasDom)('always yields a finite height', async () => {
+    const { computeMenuPlacement } = await import('./SkillReferenceMenu');
+    const nanBottom = computeMenuPlacement({ top: 300, bottom: 360 }, 2000, 2, Number.NaN, { boundaryTop: 0 });
+    expect(Number.isFinite(nanBottom.maxListHeight)).toBe(true);
+    const nanCap = computeMenuPlacement({ top: 300, bottom: 360 }, 2000, 2, 800, { boundaryTop: 0, maxListHeight: Number.NaN });
+    expect(Number.isFinite(nanCap.maxListHeight)).toBe(true);
+  });
 });

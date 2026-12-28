@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   isOversizedReviewStubPatch,
+  oversizedReviewStubBytes,
   OVERSIZED_REVIEW_STUB_LIMIT_LABEL,
 } from "./diff-paths";
 import { spawnSync } from "node:child_process";
@@ -11,6 +12,7 @@ import {
   mkdtempSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -19,21 +21,29 @@ import { tmpdir } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
 import {
   detectRemoteDefaultInfo,
+  nextRemoteBaseCheckInterval,
+  REMOTE_BASE_CHECK_INTERVAL_MS,
+  REMOTE_BASE_CHECK_MAX_INTERVAL_MS,
   getDefaultBranch,
   getFileContentsForDiff,
-  getGitCallFlowMaterializationPatch,
+  getGitSnapshotMaterializationPatch,
   getGitContext,
   getGitDiffFingerprint,
   getWorkingTreeDiffFromBase,
+  getSinceBaseSections,
   gitAddFile,
   gitResetFile,
   isBinaryPatchFile,
+  commitFamilyId,
   isSameCwdCommitSwitch,
   listPatchFiles,
   listRecentCommits,
   MAX_REVIEW_FILE_CONTENT_BYTES,
   parseCommitDiffType,
+  parseJjCommitDiffType,
   parseWorktreeDiffType,
+  GIT_COLOR_FREE_ARGS,
+  GIT_OUTPUT_ARGS,
   prepareGitCommand,
   runGitDiff,
   splitPorcelainRename,
@@ -79,8 +89,14 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
+/**
+ * Git in these tests reads only the repository's config and the test's own,
+ * never the developer's (a global signing program would fail or prompt).
+ */
+const TEST_GIT_ENV: NodeJS.ProcessEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+
 function git(cwd: string, args: string[]): string {
-  const result = spawnSync("git", args, { cwd, encoding: "utf-8" });
+  const result = spawnSync("git", args, { cwd, encoding: "utf-8", env: TEST_GIT_ENV });
   if (result.status !== 0) {
     throw new Error(result.stderr || `git ${args.join(" ")} failed`);
   }
@@ -95,6 +111,7 @@ function makeRuntime(baseCwd: string): ReviewGitRuntime {
         encoding: "utf-8",
         maxBuffer: MAX_REVIEW_FILE_CONTENT_BYTES * 4,
         input: options?.stdin,
+        env: TEST_GIT_ENV,
       });
 
       return {
@@ -157,13 +174,13 @@ function makeConfigForwardingRuntime(
     async runGit(args: string[], options?: GitCommandOptions) {
       const intercepted = intercept?.(args);
       if (intercepted) return intercepted;
-      const command = prepareGitCommand(args, options, process.env);
+      const command = prepareGitCommand(args, options, TEST_GIT_ENV);
       const result = spawnSync("git", command.args, {
         cwd: options?.cwd ?? baseCwd,
         encoding: "utf-8",
         maxBuffer: MAX_REVIEW_FILE_CONTENT_BYTES * 4,
         input: options?.stdin,
-        env: command.env as NodeJS.ProcessEnv | undefined,
+        env: (command.env as NodeJS.ProcessEnv | undefined) ?? TEST_GIT_ENV,
       });
       return {
         stdout: result.stdout ?? "",
@@ -214,8 +231,8 @@ describe("review-core", () => {
       GIT_SSH_COMMAND: "custom-ssh --proxy jump-host",
     });
     expect(command.args).toEqual([
-      "-c",
-      "core.quotePath=false",
+      ...GIT_COLOR_FREE_ARGS,
+      ...GIT_OUTPUT_ARGS,
       "-c",
       "credential.interactive=false",
       "ls-remote",
@@ -261,7 +278,7 @@ describe("review-core", () => {
     );
 
     expect(command).toEqual({
-      args: ["-c", "core.quotePath=false", "fetch", "origin", "main"],
+      args: [...GIT_COLOR_FREE_ARGS, ...GIT_OUTPUT_ARGS, "fetch", "origin", "main"],
       isolateProcessGroup: false,
     });
   });
@@ -275,7 +292,7 @@ describe("review-core", () => {
 
     // argv must stay byte-identical to the configless invocation: callers and
     // test mocks match on the exact argument vector.
-    expect(command.args).toEqual(["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--cached"]);
+    expect(command.args).toEqual([...GIT_COLOR_FREE_ARGS, ...GIT_OUTPUT_ARGS, "diff", "--no-ext-diff", "--cached"]);
     expect(command.env).toEqual({
       PATH: "/usr/bin",
       GIT_CONFIG_COUNT: "1",
@@ -402,6 +419,21 @@ describe("review-core", () => {
     // produces the same `Binary files ... differ` line, so the marker is the
     // only thing that tells the two apart.
     expect(isOversizedReviewStubPatch(result.patch)).toBe(true);
+    expect(oversizedReviewStubBytes(result.patch)).toEqual({ new: MAX_REVIEW_FILE_CONTENT_BYTES + 1 });
+  });
+
+  test("a committed oversized file's stub carries both sides' byte sizes, so the page never fetches a side over the image cap", async () => {
+    const repoDir = initRepo();
+    const runtime = makeRuntime(repoDir);
+    writeFileSync(join(repoDir, "photo.png"), Buffer.alloc(MAX_REVIEW_FILE_CONTENT_BYTES + 10, 1));
+    spawnSync("git", ["add", "photo.png"], { cwd: repoDir, env: TEST_GIT_ENV });
+    spawnSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "photo"], { cwd: repoDir, env: TEST_GIT_ENV });
+    writeFileSync(join(repoDir, "photo.png"), Buffer.alloc(MAX_REVIEW_FILE_CONTENT_BYTES + 20, 2));
+
+    const result = await runGitDiff(runtime, "uncommitted", "main");
+
+    expect(isOversizedReviewStubPatch(result.patch)).toBe(true);
+    expect(oversizedReviewStubBytes(result.patch)).toEqual({ old: MAX_REVIEW_FILE_CONTENT_BYTES + 10, new: MAX_REVIEW_FILE_CONTENT_BYTES + 20 });
   });
 
   test("the oversized-stub marker is absent from ordinary and genuinely binary diffs", async () => {
@@ -427,7 +459,7 @@ describe("review-core", () => {
     writeFileSync(join(repoDir, "new-logo.png"), Buffer.from([0, 5, 6, 0, 7]));
 
     const visible = await runGitDiff(runtime, "uncommitted", "main");
-    const materialization = await getGitCallFlowMaterializationPatch(
+    const materialization = await getGitSnapshotMaterializationPatch(
       runtime,
       "uncommitted",
       "main",
@@ -593,6 +625,63 @@ describe("review-core", () => {
     expect(listPatchFiles(renamed.patch).map((file) => file.path)).toContain(renamedTo);
   }, 20_000);
 
+  test("a review started in a subdirectory covers the whole repository when diff.relative is on", async () => {
+    const repoDir = initRepo();
+    mkdirSync(join(repoDir, "sub"));
+    writeFileSync(join(repoDir, "sub", "inner.txt"), "inner before\n", "utf-8");
+    git(repoDir, ["add", "sub/inner.txt"]);
+    git(repoDir, ["commit", "-m", "inner"]);
+    git(repoDir, ["config", "diff.relative", "true"]);
+    writeFileSync(join(repoDir, "tracked.txt"), "after\n", "utf-8");
+    writeFileSync(join(repoDir, "sub", "inner.txt"), "inner after\n", "utf-8");
+
+    const runtime = makeConfigForwardingRuntime(join(repoDir, "sub"));
+    const { patch } = await runGitDiff(runtime, "unstaged", "main");
+    // Paths from the repository root, the way hunk expansion and stage and unstage use them.
+    expect(listPatchFiles(patch).map((file) => file.path).sort()).toEqual(["sub/inner.txt", "tracked.txt"]);
+  });
+
+  const hasSshKeygen = spawnSync("ssh-keygen", ["-?"]).error === undefined;
+  test.skipIf(!hasSshKeygen)("a signed commit's review names its commit when log.showSignature is on", async () => {
+    const repoDir = initRepo();
+    const keyDir = makeTempDir("plannotator-review-core-key-");
+    const key = join(keyDir, "key");
+    const made = spawnSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "review-core", "-f", key]);
+    if (made.status !== 0) throw new Error(String(made.stderr));
+    // Signed and checked by ssh-keygen with this throwaway key only (every git call here leaves out the developer's config).
+    git(repoDir, ["config", "gpg.format", "ssh"]);
+    git(repoDir, ["config", "gpg.ssh.program", "ssh-keygen"]);
+    git(repoDir, ["config", "user.signingkey", key]);
+    writeFileSync(join(repoDir, "tracked.txt"), "signed\n", "utf-8");
+    git(repoDir, ["-c", "gpg.ssh.program=ssh-keygen", "commit", "-q", "-S", "-am", "signed change"]);
+    const sha = git(repoDir, ["rev-parse", "HEAD"]);
+    const shortSha = git(repoDir, ["rev-parse", "--short", "HEAD"]);
+    // With it on, log and show print a signature check ("No signature", "Good ... signature") before the fields.
+    git(repoDir, ["config", "log.showSignature", "true"]);
+
+    const runtime = makeConfigForwardingRuntime(repoDir);
+    const result = await runGitDiff(runtime, `commit:${sha}`, "main");
+    expect(result.label).toBe(`Commit ${shortSha} — signed change`);
+    expect(listPatchFiles(result.patch).map((file) => file.path)).toEqual(["tracked.txt"]);
+  });
+
+  test("keeps the space on blank context rows when Git is set to drop it", async () => {
+    const repoDir = initRepo();
+    writeFileSync(join(repoDir, "notes.txt"), "one\n\ntwo\n", "utf-8");
+    git(repoDir, ["add", "notes.txt"]);
+    git(repoDir, ["commit", "-m", "notes"]);
+    git(repoDir, ["config", "diff.suppressBlankEmpty", "true"]);
+    writeFileSync(join(repoDir, "notes.txt"), "one\n\nthree\n", "utf-8");
+
+    const runtime = makeConfigForwardingRuntime(repoDir);
+    for (const diffType of ["unstaged", "staged"] as const) {
+      if (diffType === "staged") git(repoDir, ["add", "notes.txt"]);
+      const { patch } = await runGitDiff(runtime, diffType, "main");
+      const hunk = patch.slice(patch.indexOf("@@ ")).split("\n");
+      expect(hunk.slice(0, 5)).toEqual(["@@ -1,3 +1,3 @@", " one", " ", "-two", "+three"]);
+    }
+  });
+
   test("keeps gitlink pointers as normal subproject diffs and fingerprints them", async () => {
     const superproject = initRepo();
     const submoduleSource = makeTempDir("plannotator-review-core-submodule-");
@@ -633,11 +722,16 @@ describe("review-core", () => {
     git(superproject, ["-C", "deps/module", "-c", "core.hooksPath=/dev/null", "checkout", second]);
     git(superproject, ["add", "deps/module"]);
 
-    const runtime = makeRuntime(superproject);
-    const staged = await runGitDiff(runtime, "staged", "main");
-    expect(staged.patch).toContain(`-Subproject commit ${first}`);
-    expect(staged.patch).toContain(`+Subproject commit ${second}`);
-    expect(staged.patch).not.toContain("Binary files");
+    const runtime = makeConfigForwardingRuntime(superproject);
+    for (const format of ["short", "log", "diff"]) {
+      git(superproject, ["config", "diff.submodule", format]);
+      const staged = await runGitDiff(runtime, "staged", "main");
+      expect(staged.patch).toContain(`-Subproject commit ${first}`);
+      expect(staged.patch).toContain(`+Subproject commit ${second}`);
+      expect(staged.patch).not.toContain("module.txt");
+      expect(staged.patch).not.toContain("Binary files");
+      expect(listPatchFiles(staged.patch).map((file) => file.path)).toEqual(["deps/module"]);
+    }
     const firstFingerprint = await getGitDiffFingerprint(runtime, "staged", "main");
 
     writeFileSync(join(submoduleSource, "module.txt"), "third\n", "utf-8");
@@ -867,6 +961,8 @@ describe("review-core", () => {
     for (const { args, options } of rendered) {
       expect(options?.config).toEqual({
         "core.bigFileThreshold": String(MAX_REVIEW_FILE_CONTENT_BYTES),
+        "diff.submodule": "short",
+        "diff.suppressBlankEmpty": "false",
       });
       expect(args.some((arg) => arg.includes("bigFileThreshold"))).toBe(false);
     }
@@ -963,6 +1059,52 @@ describe("review-core", () => {
     expect(result.patch).toContain("Binary files");
     expect(result.patch).not.toContain("aaaaaaaaaa");
     expect(result.patch.length).toBeLessThan(4_000);
+  }, 20_000);
+
+  test("a failed size probe never lets a textconv driver render an oversized blob (#1206)", async () => {
+    // core.bigFileThreshold only applies when git decides binaryness itself. A
+    // textconv driver skips that decision and formats the whole converted blob,
+    // so on the probe-failure path (no JS-side exclusion) the rendered diff
+    // must turn textconv off to keep the git-native bound.
+    const repoDir = initRepo();
+    git(repoDir, ["config", "diff.inflate.textconv", "sed p"]);
+    writeFileSync(join(repoDir, ".gitattributes"), "*.big diff=inflate\n", "utf-8");
+    git(repoDir, ["add", ".gitattributes"]);
+    git(repoDir, ["commit", "-m", "textconv driver"]);
+    const lines = Math.ceil((MAX_REVIEW_FILE_CONTENT_BYTES + 1) / 2);
+    writeFileSync(join(repoDir, "huge.big"), "a\n".repeat(lines), "utf-8");
+    writeFileSync(join(repoDir, "tracked.txt"), "after\n", "utf-8");
+    git(repoDir, ["add", "huge.big", "tracked.txt"]);
+
+    const runtime = makeConfigForwardingRuntime(repoDir, (args) =>
+      args.some((arg) => arg.startsWith("--batch-check"))
+        ? { stdout: "", stderr: "fatal: probe unavailable", exitCode: 128 }
+        : null,
+    );
+
+    const result = await runGitDiff(runtime, "staged", "main");
+
+    // Length first, so a regression fails without printing megabytes.
+    expect(result.patch.length).toBeLessThan(4_000);
+    expect(result.patch).toContain("+after");
+    expect(result.patch).toContain("Binary files /dev/null and b/huge.big differ");
+  }, 20_000);
+
+  test("a working size probe keeps textconv for files under the cap", async () => {
+    // The textconv opt-out is for the probe-failure path only: with sizes
+    // known, oversized paths are excluded up front and small textconv'd files
+    // keep rendering through their driver.
+    const repoDir = initRepo();
+    git(repoDir, ["config", "diff.upper.textconv", "tr a-z A-Z <"]);
+    writeFileSync(join(repoDir, ".gitattributes"), "*.up diff=upper\n", "utf-8");
+    git(repoDir, ["add", ".gitattributes"]);
+    git(repoDir, ["commit", "-m", "textconv driver"]);
+    writeFileSync(join(repoDir, "note.up"), "hello\n", "utf-8");
+    git(repoDir, ["add", "note.up"]);
+
+    const result = await runGitDiff(makeConfigForwardingRuntime(repoDir), "staged", "main");
+
+    expect(result.patch).toContain("+HELLO");
   }, 20_000);
 
   test("a failed size probe still excludes oversized working-tree files by stat", async () => {
@@ -1174,6 +1316,18 @@ describe("review-core", () => {
     expect(isBinaryPatchFile(patch, "old name.bin")).toBe(false);
   });
 
+  test("finds a binary file in an imported CRLF patch", () => {
+    const patch = [
+      "diff --git a/logo.bin b/logo.bin",
+      "index 1111111..2222222 100644",
+      "GIT binary patch",
+      "literal 12",
+      "",
+    ].join("\r\n");
+
+    expect(isBinaryPatchFile(patch, "logo.bin")).toBe(true);
+  });
+
   test("untracked diff collection caps concurrent git processes", async () => {
     const repoDir = initRepo();
     const baseRuntime = makeRuntime(repoDir);
@@ -1285,6 +1439,53 @@ describe("review-core", () => {
     expect(result.patch).toContain("diff --git a/untracked.txt b/untracked.txt");
   });
 
+  test("local-vs-remote includes committed, dirty, and untracked changes since the tracked branch", async () => {
+    const repoDir = initRepo();
+    const remoteDir = makeTempDir("plannotator-review-core-upstream-");
+    git(remoteDir, ["init", "--bare", "--initial-branch=main"]);
+    git(repoDir, ["remote", "add", "origin", remoteDir]);
+    git(repoDir, ["push", "--set-upstream", "origin", "main"]);
+
+    writeFileSync(join(repoDir, "committed.txt"), "committed\n", "utf-8");
+    git(repoDir, ["add", "committed.txt"]);
+    git(repoDir, ["commit", "-m", "local commit"]);
+    writeFileSync(join(repoDir, "tracked.txt"), "dirty\n", "utf-8");
+    writeFileSync(join(repoDir, "untracked.txt"), "new\n", "utf-8");
+
+    const runtime = makeRuntime(repoDir);
+    const context = await getGitContext(runtime, repoDir);
+    const result = await runGitDiff(runtime, "local-vs-remote", context.defaultBranch, repoDir);
+
+    // Intentional copy pins: these labels are the product terminology shown in the diff picker and header.
+    expect(context.diffOptions).toContainEqual({
+      id: "local-vs-remote",
+      label: "Local vs remote branch",
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.label).toBe("main: Local vs origin/main");
+    expect(result.patch).toContain("diff --git a/committed.txt b/committed.txt");
+    expect(result.patch).toContain("diff --git a/tracked.txt b/tracked.txt");
+    expect(result.patch).toContain("diff --git a/untracked.txt b/untracked.txt");
+  });
+
+  test("git context hides local-vs-remote when the current branch has no upstream", async () => {
+    const repoDir = initRepo();
+    const context = await getGitContext(makeRuntime(repoDir), repoDir);
+
+    expect(context.diffOptions.map((option) => option.id)).not.toContain("local-vs-remote");
+  });
+
+  test("git context names the repository top level when started from a subfolder", async () => {
+    const repoDir = initRepo();
+    const subDir = join(repoDir, "docs");
+    mkdirSync(subDir, { recursive: true });
+    const context = await getGitContext(makeRuntime(subDir), subDir);
+
+    // Patch paths are relative to the top level, not to where the review began.
+    expect(context.cwd).toBe(subDir);
+    expect(realpathSync(context.root!)).toBe(realpathSync(repoDir));
+  });
+
   test("since-base falls back to HEAD when the requested base cannot resolve", async () => {
     const repoDir = initRepo("trunk");
     const runtime = makeRuntime(repoDir);
@@ -1310,6 +1511,41 @@ describe("review-core", () => {
     expect(result.error).toBeUndefined();
     expect(result.patch).toContain("diff --git a/first.txt b/first.txt");
     expect(result.patch).toContain("+first");
+  });
+
+  test.each(["since-base", "uncommitted"] as const)("%s reviews staged and untracked files before the first commit", async (mode) => {
+    const repo = makeTempDir("plannotator-review-core-unborn-index-");
+    git(repo, ["init"]);
+    const runtime = makeRuntime(repo);
+    writeFileSync(join(repo, "first.txt"), "staged content\n");
+    git(repo, ["add", "first.txt"]);
+    writeFileSync(join(repo, "draft.txt"), "untracked content\n");
+
+    const before = await getGitDiffFingerprint(runtime, mode, "main", repo);
+    expect(before).not.toBeNull();
+    writeFileSync(join(repo, "first.txt"), "current content\n");
+
+    const review = await runGitDiff(runtime, mode, "main", repo);
+    expect(review.error).toBeUndefined();
+    expect(review.patch).toContain("+current content");
+    expect(review.patch).toContain("+untracked content");
+    expect(await getGitDiffFingerprint(runtime, mode, "main", repo)).not.toBe(before);
+  });
+
+  test("review preserves whitespace at the start of an untracked file's name", async () => {
+    const repo = initRepo();
+    const runtime = makeRuntime(repo);
+    const path = " draft.txt";
+    writeFileSync(join(repo, path), "first draft\n");
+
+    const before = await getGitDiffFingerprint(runtime, "uncommitted", "main", repo);
+    expect(before).not.toBeNull();
+    const review = await runGitDiff(runtime, "uncommitted", "main", repo);
+    expect(listPatchFiles(review.patch).map((file) => file.path)).toContain(path);
+    expect((await getSinceBaseSections(runtime, "main", repo))?.files[path]).toEqual({ group: "untracked", staged: false });
+
+    writeFileSync(join(repo, path), "other draft\n");
+    expect(await getGitDiffFingerprint(runtime, "uncommitted", "main", repo)).not.toBe(before);
   });
 
   test("uncommitted diff includes untracked files with C-quoted (unicode) names", async () => {
@@ -1353,6 +1589,22 @@ describe("review-core", () => {
       const root = await getFileContentsForDiff(runtime, diffType, "main", "tracked.txt", undefined, subCwd);
       expect(root.newContent).toBe("root after\n");
     }
+  });
+
+  test("stage and unstage affect only the selected file when its name contains brackets", async () => {
+    const repo = initRepo();
+    const runtime = makeRuntime(repo);
+    const selected = "row[1].txt";
+    const neighbor = "row1.txt";
+    writeFileSync(join(repo, selected), "selected\n");
+    writeFileSync(join(repo, neighbor), "neighbor\n");
+
+    await gitAddFile(runtime, selected);
+    expect(git(repo, ["diff", "--cached", "--name-only"])).toBe(selected);
+
+    git(repo, ["add", "--", neighbor]);
+    await gitResetFile(runtime, selected);
+    expect(git(repo, ["diff", "--cached", "--name-only"])).toBe(neighbor);
   });
 
   test("stage/unstage resolves root-relative pathspecs from a subdirectory CWD", async () => {
@@ -1652,6 +1904,7 @@ describe("review-core", () => {
     // which pointed git at a non-existent cwd and silently collapsed the diff mode.
     const subTypes = [
       "since-base",
+      "local-vs-remote",
       "uncommitted",
       "staged",
       "unstaged",
@@ -1706,6 +1959,20 @@ describe("isSameCwdCommitSwitch", () => {
   });
 });
 
+describe("jj-commit family", () => {
+  test("parses bare hex commit ids only, and reads as a commit detour", () => {
+    expect(parseJjCommitDiffType(`jj-commit:${"a".repeat(40)}`)).toEqual({ commitId: "a".repeat(40) });
+    expect(parseJjCommitDiffType("jj-commit:main")).toBeNull();
+    expect(parseJjCommitDiffType("jj-commit:@-")).toBeNull();
+    expect(parseJjCommitDiffType("commit:abc1234")).toBeNull();
+    expect(commitFamilyId("jj-commit:abc1234")).toBe("abc1234");
+    expect(commitFamilyId("worktree:/tmp/wt:commit:abc1234")).toBe("abc1234");
+    expect(commitFamilyId("jj-current")).toBeNull();
+    // The rail's hot path skips the jj context recompute too.
+    expect(isSameCwdCommitSwitch("jj-current", "jj-commit:abc1234")).toBe(true);
+  });
+});
+
 describe("parseCommitDiffType", () => {
   test("accepts full and abbreviated hex shas", () => {
     expect(parseCommitDiffType("commit:abc1234")).toEqual({ sha: "abc1234" });
@@ -1745,6 +2012,19 @@ describe("commit diff mode", () => {
     expect(result.patch).toContain("+second");
     expect(result.patch).not.toContain("third.txt");
     expect(result.patch).not.toContain("dirty");
+  });
+
+  test("Last commit on a one-commit branch shows committed changes only", async () => {
+    const repo = initRepo();
+    const runtime = makeRuntime(repo);
+    const clean = await runGitDiff(runtime, "last-commit", "main");
+    expect(clean.error).toBeUndefined();
+    expect(clean.patch).toContain("new file mode");
+    expect(clean.patch).toContain("+before");
+
+    writeFileSync(join(repo, "tracked.txt"), "later working-tree edit\n");
+    const dirty = await runGitDiff(runtime, "last-commit", "main");
+    expect(dirty.patch).toBe(clean.patch);
   });
 
   test("a root commit diffs against the empty tree", async () => {
@@ -1806,5 +2086,47 @@ describe("commit diff mode", () => {
 
     const after = await getGitDiffFingerprint(runtime, `commit:${rootSha}` as DiffType, "main");
     expect(after).toBe(before);
+  });
+});
+
+/**
+ * Failure backoff for the remote-default probe (#1553). The regression this
+ * guards is the one the issue reported: a remote that never answers being
+ * retried on the same 60s cadence for the life of the session, which on a
+ * smartcard-backed SSH setup is one physical touch prompt per minute. The
+ * reset leg matters just as much — a network that comes back must return to
+ * the normal cadence rather than stay parked at the cap.
+ */
+describe("nextRemoteBaseCheckInterval", () => {
+  test("doubles on failure, from the base interval up to the cap", () => {
+    const seen: number[] = [];
+    let interval = REMOTE_BASE_CHECK_INTERVAL_MS;
+    for (let i = 0; i < 8; i++) {
+      interval = nextRemoteBaseCheckInterval(interval, false);
+      seen.push(interval);
+    }
+    expect(seen).toEqual([
+      120_000,
+      240_000,
+      480_000,
+      REMOTE_BASE_CHECK_MAX_INTERVAL_MS,
+      REMOTE_BASE_CHECK_MAX_INTERVAL_MS,
+      REMOTE_BASE_CHECK_MAX_INTERVAL_MS,
+      REMOTE_BASE_CHECK_MAX_INTERVAL_MS,
+      REMOTE_BASE_CHECK_MAX_INTERVAL_MS,
+    ]);
+  });
+
+  test("a success resets to the base interval from any backoff level", () => {
+    expect(nextRemoteBaseCheckInterval(REMOTE_BASE_CHECK_MAX_INTERVAL_MS, true))
+      .toBe(REMOTE_BASE_CHECK_INTERVAL_MS);
+    expect(nextRemoteBaseCheckInterval(240_000, true)).toBe(REMOTE_BASE_CHECK_INTERVAL_MS);
+    expect(nextRemoteBaseCheckInterval(REMOTE_BASE_CHECK_INTERVAL_MS, true))
+      .toBe(REMOTE_BASE_CHECK_INTERVAL_MS);
+  });
+
+  test("the cap is never exceeded even from an already-capped interval", () => {
+    expect(nextRemoteBaseCheckInterval(REMOTE_BASE_CHECK_MAX_INTERVAL_MS, false))
+      .toBe(REMOTE_BASE_CHECK_MAX_INTERVAL_MS);
   });
 });

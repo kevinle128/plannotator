@@ -52,6 +52,7 @@ function stateWith(
     openDiffFile: () => {},
     onLineSelection: () => {},
     onRequestLineAnnotation: () => {},
+    onAddCallFlowAnnotation: () => true,
   } as unknown as ReviewState;
 }
 
@@ -76,6 +77,18 @@ function installButton(): HTMLButtonElement | null {
     .find((button) => /retry install/i.test(button.textContent ?? '')) ?? null;
 }
 
+async function openLanguagesMenu(): Promise<HTMLElement> {
+  const trigger = host?.querySelector<HTMLButtonElement>('.call-flow-languages-trigger');
+  expect(trigger).not.toBeNull();
+  await act(async () => {
+    trigger?.click();
+    await Promise.resolve();
+  });
+  const popup = document.querySelector<HTMLElement>('.call-flow-languages-popover');
+  expect(popup).not.toBeNull();
+  return popup!;
+}
+
 afterEach(async () => {
   if (root) await act(async () => root?.unmount());
   root = null;
@@ -93,7 +106,7 @@ describe('ReviewCallFlowPanel install funnel', () => {
     const text = host?.textContent ?? '';
     expect(text).toContain('~32 MB');
     expect(text).toContain('JavaScript and TypeScript');
-    expect(text).toContain('Node.js 22 or newer');
+    expect(text).toContain('Node.js 22.18 or newer');
     expect(text).toContain('setting up in the background');
   });
 
@@ -148,15 +161,15 @@ describe('ReviewCallFlowPanel install funnel', () => {
       advert({ reason: 'runtime-unavailable' }),
       {
         state: 'error',
-        error: 'Call flow requires Node.js 22 or newer, which was not found on PATH.',
+        error: 'Call flow needs Node.js 22.18 or newer, which was not found on PATH.',
         reason: 'node-unavailable',
       },
       () => starts++,
     ));
     const text = host?.textContent ?? '';
     expect(text).toContain('Install failed');
-    expect(text).toContain('Node.js 22 or newer');
-    expect(text).toContain('Install Node.js 22 or newer, make sure it is on PATH, then retry.');
+    expect(text).toContain('Node.js 22.18 or newer');
+    expect(text).toContain('Install Node.js 22.18 or newer, make sure it is on PATH, then retry.');
     const retry = installButton();
     expect(retry?.textContent).toContain('Retry install');
     await act(async () => {
@@ -195,7 +208,7 @@ describe('ReviewCallFlowPanel install funnel', () => {
           status: 'ok',
           snapshotId: 'snapshot',
           provider: 'calldiff',
-          version: '0.4.1',
+          version: '0.6.0',
           from: 'before',
           to: 'after',
           raw: '',
@@ -281,7 +294,7 @@ describe('ReviewCallFlowPanel install funnel', () => {
           status: 'ok',
           snapshotId: 'snapshot',
           provider: 'calldiff',
-          version: '0.4.1',
+          version: '0.6.0',
           from: 'before',
           to: 'after',
           raw: '',
@@ -297,7 +310,8 @@ describe('ReviewCallFlowPanel install funnel', () => {
       },
     } as unknown as ReviewState);
 
-    const languageRows = [...(host?.querySelectorAll('.call-flow-languages li') ?? [])];
+    const languageMenu = await openLanguagesMenu();
+    const languageRows = [...languageMenu.querySelectorAll('li')];
     expect(languageRows).toHaveLength(2);
     expect(languageRows[0]?.querySelector('button')?.textContent).toBe('Retry');
     expect(languageRows[1]?.querySelector('button')?.textContent).toBe('Install');
@@ -352,7 +366,7 @@ describe('ReviewCallFlowPanel install funnel', () => {
           status: 'ok',
           snapshotId: 'snapshot',
           provider: 'calldiff',
-          version: '0.4.1',
+          version: '0.6.0',
           from: 'before',
           to: 'after',
           raw: '',
@@ -366,8 +380,14 @@ describe('ReviewCallFlowPanel install funnel', () => {
     } as unknown as ReviewState);
 
     expect(host?.textContent).toContain('Installing support in the background…');
-    expect(host?.textContent).toContain('Languages · ~5 MB installed');
-    const install = [...(host?.querySelectorAll('button') ?? [])]
+    const trigger = host?.querySelector('.call-flow-header-actions .call-flow-languages-trigger');
+    expect(trigger?.textContent).toContain('Languages');
+    expect(trigger?.textContent).toContain('1/2');
+    expect(host?.querySelector('details.call-flow-languages')).toBeNull();
+
+    const languageMenu = await openLanguagesMenu();
+    expect(languageMenu.textContent).toContain('~5 MB installed');
+    const install = [...languageMenu.querySelectorAll('button')]
       .find((button) => button.textContent?.trim() === 'Install');
     expect(install).toBeUndefined();
   });

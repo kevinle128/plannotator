@@ -25,6 +25,17 @@ irm https://plannotator.ai/install.ps1 | iex
 Codex hooks on native Windows are experimental. The Windows installer does not enable them automatically; it prints
 the manual setup steps (`[features] hooks = true` plus the `Stop` hook) for users who want to try them.
 
+**Codex plugin (optional):** the plugin adds the skills only and needs the `plannotator` command installed first with the installer above, which also sets up plan review for Codex.
+
+```bash
+codex plugin marketplace add backnotprop/plannotator
+codex plugin add plannotator@plannotator
+```
+
+From a local checkout, pass its path to `codex plugin marketplace add` instead.
+
+You do not need the plugin if you used the installer: it already adds these skills, and with both, Codex lists each one twice (`$plannotator-review` and `$plannotator:plannotator-review`). To have them from the plugin only, run the installer with `--skip-skills`; that leaves them out for every agent and removes none already installed.
+
 ## Enable Codex hooks
 
 The installer handles this automatically on macOS, Linux, and WSL. If you are setting it up manually, Codex hooks
@@ -117,7 +128,7 @@ The message opens in the annotation UI where you can highlight text, add comment
 |----------|-------------|
 | `PLANNOTATOR_REMOTE` | Set to `1` / `true` for remote mode, `0` / `false` for local mode, or leave unset for SSH auto-detection. Uses a fixed port in remote mode; browser-opening behavior depends on the environment. |
 | `PLANNOTATOR_PORT` | Fixed port to use. Default: random locally, `19432` for remote sessions. |
-| `PLANNOTATOR_BROWSER` | Custom browser to open. macOS: app name or path. Linux/Windows: executable path. |
+| `PLANNOTATOR_BROWSER` | Custom browser to open. macOS: app name or path. Linux/Windows: executable path. `none` (also `false`, `0`, `off`, `no`, `true`, `1`, `:`) opens no browser at all; the session URL is always printed. |
 
 ## Links
 

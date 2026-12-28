@@ -19,6 +19,7 @@ export function renderProseBody(args: {
   onOpenCodeFile?: (path: string) => void;
   onNavigateAnchor?: (hash: string) => void;
   githubRepo?: string;
+  repoHost?: string;
 }): React.ReactNode {
   const {
     body,
@@ -30,6 +31,7 @@ export function renderProseBody(args: {
     onOpenCodeFile,
     onNavigateAnchor,
     githubRepo,
+    repoHost,
   } = args;
 
   const inline = (text: string) => (
@@ -41,6 +43,7 @@ export function renderProseBody(args: {
       onOpenCodeFile={onOpenCodeFile}
       onNavigateAnchor={onNavigateAnchor}
       githubRepo={githubRepo}
+      repoHost={repoHost}
     />
   );
 
@@ -65,7 +68,8 @@ export function renderProseBody(args: {
   const flushList = () => {
     if (!list) return;
     const Tag = list.ordered ? 'ol' : 'ul';
-    const className = `${list.ordered ? 'list-decimal' : 'list-disc'} pl-5 ${listClassName} ${out.length > 0 ? 'mt-2' : ''}`;
+    // ps-5: the markers' room on the list's starting side (the callout's direction, AlertBlock / Callout `dir="auto"`).
+    const className = `${list.ordered ? 'list-decimal' : 'list-disc'} ps-5 ${listClassName} ${out.length > 0 ? 'mt-2' : ''}`;
     out.push(
       <Tag key={`l-${key++}`} className={className}>
         {list.items.map((item, i) => (
@@ -82,7 +86,8 @@ export function renderProseBody(args: {
       flushList();
       continue;
     }
-    const listMatch = line.match(/^\s*(\*|-|\d+\.)\s+(.*)$/);
+    // `-`, `*` and `+` bullets, and `1.` or `1)` numbers, as parseMarkdownToBlocks reads them.
+    const listMatch = line.match(/^\s*([-*+]|\d+[.)])\s+(.*)$/);
     if (listMatch) {
       flushPara();
       const ordered = /\d/.test(listMatch[1]);

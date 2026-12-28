@@ -1,7 +1,11 @@
 import { describe, test, expect } from "bun:test";
-import { parseMarkdownToBlocks, computeListIndices, extractFrontmatter, exportAnnotations, resolveReferenceLinks } from "./parser";
+import { parseMarkdownToBlocks, selectionSourceLines, computeListIndices, extractFrontmatter, exportAnnotations, exportAnnotationEntry, elementContextExportBlock, resolveReferenceLinks, additionalTargetsExportBlock } from "./parser";
 import { shouldStripFrontmatter } from "@plannotator/core/annotatable";
+import { parseTableContent } from "@plannotator/core/markdown-blocks";
+import { parseHtmlElementContext as coreParseHtmlElementContext } from "@plannotator/core/html-anchor";
+import { parseHtmlElementContext as uiParseHtmlElementContext } from "../components/html-viewer/useHtmlAnnotation";
 import type { Block } from "../types";
+import { AnnotationType } from "../types";
 
 /** Tiny factory for list-item blocks used by computeListIndices tests. */
 const li = (level: number, ordered: boolean, orderedStart?: number): Block => ({
@@ -150,6 +154,14 @@ describe("resolveReferenceLinks (#923)", () => {
 
   test("resolves the shortcut image form", () => {
     expect(resolveReferenceLinks("![id]\n\n[id]: /img.png")).toBe("![id](/img.png)\n\n");
+  });
+});
+
+describe("resolveReferenceLinks — comments over several lines", () => {
+  test("a definition in a comment defines nothing; one right under the comment does", () => {
+    expect(resolveReferenceLinks("<!--\n[a]: https://old.example\n-->\n[b]: https://e.com\n\n[a] [b]")).toBe(
+      "<!--\n[a]: https://old.example\n-->\n\n\n[a] [b](https://e.com)",
+    );
   });
 });
 
@@ -614,6 +626,57 @@ describe("parseMarkdownToBlocks — tables", () => {
     expect(blocks[0].type).toBe("paragraph");
   });
 
+  test("a table whose rows don't start with `|` is still a table", () => {
+    const md = "a | b\n--- | ---\n1 | 2\n3 | 4\n\nafter";
+    const blocks = parseMarkdownToBlocks(md);
+    expect(blocks.map((b) => b.type)).toEqual(["table", "paragraph"]);
+    expect(blocks[0].content).toBe("a | b\n--- | ---\n1 | 2\n3 | 4");
+    expect(parseTableContent(blocks[0].content)).toEqual({ headers: ["a", "b"], rows: [["1", "2"], ["3", "4"]] });
+  });
+
+  test("leading and trailing pipes can be mixed from row to row", () => {
+    const md = "| a | b |\n--- | ---\n1 | 2 |\n| 3 | 4";
+    const blocks = parseMarkdownToBlocks(md);
+    expect(blocks.map((b) => b.type)).toEqual(["table"]);
+    expect(parseTableContent(blocks[0].content).rows).toEqual([["1", "2"], ["3", "4"]]);
+  });
+
+  test("a table right under a paragraph line starts a new block", () => {
+    const blocks = parseMarkdownToBlocks("Results:\nname | count\n:--- | ---:\nx | 1");
+    expect(blocks.map((b) => [b.type, b.content])).toEqual([
+      ["paragraph", "Results:"],
+      ["table", "name | count\n:--- | ---:\nx | 1"],
+    ]);
+  });
+
+  test("a one-column table keeps its `---` delimiter row", () => {
+    const blocks = parseMarkdownToBlocks("| a |\n---\n| 1 |");
+    expect(blocks.map((b) => b.type)).toEqual(["table"]);
+    expect(parseTableContent(blocks[0].content)).toEqual({ headers: ["a"], rows: [["1"]] });
+  });
+
+  test("a line with pipes is not a table without a matching delimiter row", () => {
+    expect(parseMarkdownToBlocks("a | b\n--- | --- | ---\n1 | 2").map((b) => b.type)).toEqual(["paragraph"]);
+    expect(parseMarkdownToBlocks("a | b\nplain text").map((b) => b.type)).toEqual(["paragraph"]);
+    expect(parseMarkdownToBlocks("a \\| b\n--- | ---").map((b) => b.type)).toEqual(["paragraph"]);
+  });
+
+  test("a heading, quote, list item or comment with a pipe ends a table without outer pipes", () => {
+    for (const next of ["- x | y", "1. x | y", "# h | i", "> q | r", "<!-- x | y -->"]) {
+      const blocks = parseMarkdownToBlocks(`a | b\n--- | ---\n1 | 2\n${next}`);
+      expect(blocks[0]).toMatchObject({ type: "table", content: "a | b\n--- | ---\n1 | 2" });
+      expect(blocks).toHaveLength(2);
+    }
+  });
+
+  test("a table without a delimiter row still ends at the first line without a leading `|`", () => {
+    const blocks = parseMarkdownToBlocks("| a | b |\n| 1 | 2 |\nx | y");
+    expect(blocks.map((b) => [b.type, b.content])).toEqual([
+      ["table", "| a | b |\n| 1 | 2 |"],
+      ["paragraph", "x | y"],
+    ]);
+  });
+
   test("real-world plan: prose with union types is not a table", () => {
     const md = "`@pierre/diffs` supports `overflow: 'scroll' | 'wrap'` plus options, but Plannotator doesn't expose any of them.";
     const blocks = parseMarkdownToBlocks(md);
@@ -796,6 +859,35 @@ describe("parseMarkdownToBlocks — ordered lists", () => {
     expect(blocks[1].orderedStart).toBe(6);
   });
 
+  test("a `)` marker is ordered too (`1) step`), as on GitHub", () => {
+    const md = "1) first\n2) second";
+    const blocks = parseMarkdownToBlocks(md);
+    expect(blocks).toHaveLength(2);
+    expect(blocks.map((b) => b.type)).toEqual(["list-item", "list-item"]);
+    expect(blocks[0].ordered).toBe(true);
+    expect(blocks[0].orderedStart).toBe(1);
+    expect(blocks[0].content).toBe("first");
+    expect(blocks[1].orderedStart).toBe(2);
+    expect(blocks[1].content).toBe("second");
+  });
+
+  test("a `+` bullet is an unordered item, checkbox included", () => {
+    const md = "+ one\n+ [x] two";
+    const blocks = parseMarkdownToBlocks(md);
+    expect(blocks).toHaveLength(2);
+    expect(blocks.map((b) => b.type)).toEqual(["list-item", "list-item"]);
+    expect(blocks[0].ordered).toBeUndefined();
+    expect(blocks[0].content).toBe("one");
+    expect(blocks[1].checked).toBe(true);
+    expect(blocks[1].content).toBe("two");
+  });
+
+  test("`+1` and `1)x` with no space after the marker stay text", () => {
+    const blocks = parseMarkdownToBlocks("+1 from me\n1)x");
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].type).toBe("paragraph");
+  });
+
   test("bullet markers stay unordered (no ordered flag)", () => {
     const md = "- a\n* b";
     const blocks = parseMarkdownToBlocks(md);
@@ -867,6 +959,157 @@ describe("parseMarkdownToBlocks — ordered lists", () => {
   });
 });
 
+describe("parseMarkdownToBlocks — heading rule (CommonMark ATX)", () => {
+  const types = (md: string) => parseMarkdownToBlocks(md).map((b) => [b.type, b.content, b.level]);
+
+  test("`#` with no following space is text, not a heading", () => {
+    expect(types("#123 fixed")).toEqual([["paragraph", "#123 fixed", 0]]);
+    expect(types("#hashtag")).toEqual([["paragraph", "#hashtag", 0]]);
+    expect(types("#!/bin/sh")).toEqual([["paragraph", "#!/bin/sh", 0]]);
+  });
+
+  test("seven hashes are text", () => {
+    expect(types("####### seven")[0][0]).toBe("paragraph");
+  });
+
+  test("one to six hashes with a space, or alone, are headings", () => {
+    expect(types("# Title")).toEqual([["heading", "Title", 1]]);
+    expect(types("###### Six")).toEqual([["heading", "Six", 6]]);
+    expect(types("###")).toEqual([["heading", "", 3]]);
+  });
+
+  test("a closing run of `#` after a space is dropped", () => {
+    expect(types("# Title #")).toEqual([["heading", "Title", 1]]);
+    expect(types("## Title ##")).toEqual([["heading", "Title", 2]]);
+    expect(types("### Title #####")).toEqual([["heading", "Title", 3]]);
+    expect(types("# Title #\t ")).toEqual([["heading", "Title", 1]]);
+    expect(types("## #")).toEqual([["heading", "", 2]]);
+  });
+
+  test("a `#` that is part of the text stays", () => {
+    expect(types("# C#")).toEqual([["heading", "C#", 1]]);
+    expect(types("# Issue #42")).toEqual([["heading", "Issue #42", 1]]);
+    expect(types("# Title #a")).toEqual([["heading", "Title #a", 1]]);
+    expect(types("# Title \\#")).toEqual([["heading", "Title \\#", 1]]);
+  });
+
+  test("inside a quote the same rule applies", () => {
+    const [quote] = parseMarkdownToBlocks("> #123 fixed\n> # Title");
+    const inner = parseMarkdownToBlocks(quote.content, { frontmatter: false });
+    expect(inner.map((b) => [b.type, b.content])).toEqual([["paragraph", "#123 fixed"], ["heading", "Title"]]);
+  });
+});
+
+describe("parseMarkdownToBlocks — setext headings (CommonMark)", () => {
+  const types = (md: string) => parseMarkdownToBlocks(md).map((b) => [b.type, b.content, b.level ?? 0]);
+
+  test("a line of `=` under text makes it a level 1 heading", () => {
+    expect(types("Title\n=====\n\nbody")).toEqual([["heading", "Title", 1], ["paragraph", "body", 0]]);
+    expect(types("Title\n=")).toEqual([["heading", "Title", 1]]);
+  });
+
+  test("a line of `-` under text makes it a level 2 heading, not text and a rule", () => {
+    expect(types("intro\n\nSub\n---\nmore")).toEqual([
+      ["paragraph", "intro", 0],
+      ["heading", "Sub", 2],
+      ["paragraph", "more", 0],
+    ]);
+    expect(types("Sub\n-")).toEqual([["heading", "Sub", 2]]);
+  });
+
+  test("every line of the paragraph above becomes the heading", () => {
+    expect(types("Two\nlines\n===")).toEqual([["heading", "Two\nlines", 1]]);
+  });
+
+  test("up to three spaces before the underline and trailing spaces are allowed", () => {
+    expect(types("Title\n   ===  ")).toEqual([["heading", "Title", 1]]);
+    expect(types("Title\n    ===")).toEqual([["paragraph", "Title\n    ===", 0]]);
+  });
+
+  test("`---` with nothing above it, or after a blank line, is still a rule", () => {
+    expect(types("---")).toEqual([["hr", "", 0]]);
+    expect(types("text\n\n---")).toEqual([["paragraph", "text", 0], ["hr", "", 0]]);
+    expect(types("# Head\n---")).toEqual([["heading", "Head", 1], ["hr", "", 0]]);
+    expect(types("- item\n---")).toEqual([["list-item", "item", 0], ["hr", "", 0]]);
+  });
+
+  test("`- - -` and `***` under text are rules, not underlines", () => {
+    expect(types("text\n- - -")).toEqual([["paragraph", "text", 0], ["hr", "", 0]]);
+    expect(types("text\n***")).toEqual([["paragraph", "text", 0], ["hr", "", 0]]);
+  });
+
+  test("`=` with nothing above it is text", () => {
+    expect(types("===")).toEqual([["paragraph", "===", 0]]);
+    expect(types("text\n\n===")).toEqual([["paragraph", "text", 0], ["paragraph", "===", 0]]);
+  });
+
+  test("the heading starts on the line of its text", () => {
+    const blocks = parseMarkdownToBlocks("intro\n\nSub\n---\nmore");
+    expect(blocks.map((b) => b.startLine)).toEqual([1, 3, 5]);
+  });
+
+  test("`---` under a sentence, a longer paragraph, a `|` line or a comment is a paragraph and a divider; under a short title it is a heading", () => {
+    // Each case sits under `intro` and a blank line, so its text starts on line 3.
+    // [above the underline, underline, blocks after `intro`: type, content, level, source lines]
+    type Row = [string, string, Array<[string, string, number, number, number]>];
+    const sentence = (text: string): Row => [text, "---", [["paragraph", text, 0, 3, 3], ["hr", "", 0, 4, 4]]];
+    const cases: Row[] = [
+      sentence("We ship Phase 1 on Monday."),
+      sentence("Ship it now!"),
+      sentence("Ready to ship?"),
+      sentence("Next steps:"),
+      sentence("Phase 1 is done;"),
+      sentence("First, the rollout,"),
+      sentence('He said "ship it."'),
+      sentence("(See the notes.)"),
+      sentence("**Phase 1 is done.**"),
+      sentence("_Phase 1 is done._"),
+      sentence("a | b"),
+      sentence("<!-- Rollout -->"),
+      ["We ship Phase 1\non Monday", "---", [["paragraph", "We ship Phase 1\non Monday", 0, 3, 4], ["hr", "", 0, 5, 5]]],
+      ["Rollout plan", "---", [["heading", "Rollout plan", 2, 3, 3]]],
+      ["We ship Phase 1 on Monday.", "===", [["heading", "We ship Phase 1 on Monday.", 1, 3, 3]]],
+      ["Two\nlines", "===", [["heading", "Two\nlines", 1, 3, 4]]],
+    ];
+    for (const [above, underline, expected] of cases) {
+      const blocks = parseMarkdownToBlocks(`intro\n\n${above}\n${underline}`).slice(1);
+      const got = blocks.map((b) => {
+        const lines = selectionSourceLines(blocks, [b.id]);
+        return [b.type, b.content, b.level ?? 0, lines?.lineStart, lines?.lineEnd];
+      });
+      expect({ above, underline, got }).toEqual({ above, underline, got: expected });
+    }
+  });
+});
+
+describe("parseMarkdownToBlocks — horizontal rules (CommonMark thematic break)", () => {
+  const types = (md: string) => parseMarkdownToBlocks(md).map((b) => b.type);
+
+  test("three or more `-`, `*` or `_` are a rule", () => {
+    for (const md of ["---", "***", "___", "----", "*****", "______"]) {
+      expect(types(md)).toEqual(["hr"]);
+    }
+  });
+
+  test("spaces or tabs between the characters still make a rule", () => {
+    for (const md of ["- - -", "* * *", "_ _ _", "-  -  -", "*\t*\t*", " ** * ** "]) {
+      expect(types(md)).toEqual(["hr"]);
+    }
+  });
+
+  test("`- - -` and `* * *` are a rule, not a list item", () => {
+    expect(types("- a\n- - -\n- b")).toEqual(["list-item", "hr", "list-item"]);
+    expect(types("* * *\ntext")).toEqual(["hr", "paragraph"]);
+  });
+
+  test("mixed characters, two characters or other text are not a rule", () => {
+    expect(types("-*-")).toEqual(["paragraph"]);
+    expect(types("__")).toEqual(["paragraph"]);
+    expect(types("___a")).toEqual(["paragraph"]);
+    expect(types("- - a")).toEqual(["list-item"]);
+  });
+});
+
 describe("parseMarkdownToBlocks — blockquotes", () => {
   test("consecutive '>' lines merge into one blockquote block", () => {
     const md = "> line one\n> line two\n> line three";
@@ -912,54 +1155,108 @@ describe("parseMarkdownToBlocks — blockquotes", () => {
     expect(blocks[0].content).toBe("just one");
   });
 
-  test("quoted ordered list does NOT merge — each '> N.' line stays as its own block", () => {
-    // Regression guard for review comment #7. Merging would flatten the
-    // markers into run-on inline text; keeping them as separate blockquote
-    // blocks preserves each line's visual identity.
+  // A run of `>` lines is ONE quote whose content is the quote's own
+  // markdown (the `>` and one space stripped per line, one content line per
+  // source line); the renderer parses it again for the blocks inside.
+  const quoteBody = (block: { content: string }) =>
+    parseMarkdownToBlocks(block.content, { frontmatter: false }).map((b) => [b.type, b.content]);
+
+  test("a code fence inside a quote stays inside one quote block (the reported case)", () => {
+    const md = [
+      "> Thanks for reporting this. It works:",
+      ">",
+      "> ```",
+      "> omp plugin install @plannotator/pi-extension",
+      "> ```",
+      ">",
+      "> Then restart OMP.",
+    ].join("\n");
+    const blocks = parseMarkdownToBlocks(md, { frontmatter: false });
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].type).toBe("blockquote");
+    expect(blocks[0].startLine).toBe(1);
+    expect(quoteBody(blocks[0])).toEqual([
+      ["paragraph", "Thanks for reporting this. It works:"],
+      ["code", "omp plugin install @plannotator/pi-extension"],
+      ["paragraph", "Then restart OMP."],
+    ]);
+  });
+
+  test("the export labels a quote with its full source span", () => {
+    const md = "intro\n\n> one\n>\n> ```\n> code\n> ```\n\nafter";
+    const blocks = parseMarkdownToBlocks(md);
+    const quote = blocks.find((b) => b.type === "blockquote")!;
+    const out = exportAnnotations(blocks, [
+      { id: "a", blockId: quote.id, startOffset: 0, endOffset: 3, type: AnnotationType.COMMENT, text: "why?", originalText: "one", createdA: 1 },
+    ]);
+    expect(out).toContain("(lines 3–7)");
+    expect(blocks.map((b) => b.type)).toEqual(["paragraph", "blockquote", "paragraph"]);
+  });
+
+  test("fence indentation inside a quote is kept", () => {
+    const md = "> ```ts\n> function f() {\n>   return 1;\n> }\n> ```";
+    const blocks = parseMarkdownToBlocks(md);
+    expect(blocks).toHaveLength(1);
+    const inner = parseMarkdownToBlocks(blocks[0].content, { frontmatter: false });
+    expect(inner).toHaveLength(1);
+    expect(inner[0].type).toBe("code");
+    expect(inner[0].language).toBe("ts");
+    expect(inner[0].content).toBe("function f() {\n  return 1;\n}");
+  });
+
+  test("quoted ordered list: one quote holding the list", () => {
     const md = "> 1. First item\n> 2. Second item\n> 3. Third item";
     const blocks = parseMarkdownToBlocks(md);
-    expect(blocks).toHaveLength(3);
+    expect(blocks).toHaveLength(1);
     expect(blocks[0].type).toBe("blockquote");
-    expect(blocks[0].content).toBe("1. First item");
-    expect(blocks[1].type).toBe("blockquote");
-    expect(blocks[1].content).toBe("2. Second item");
-    expect(blocks[2].type).toBe("blockquote");
-    expect(blocks[2].content).toBe("3. Third item");
+    const inner = parseMarkdownToBlocks(blocks[0].content, { frontmatter: false });
+    expect(inner.map((b) => [b.type, b.ordered, b.content])).toEqual([
+      ["list-item", true, "First item"],
+      ["list-item", true, "Second item"],
+      ["list-item", true, "Third item"],
+    ]);
   });
 
-  test("quoted unordered list does NOT merge", () => {
-    const md = "> - First\n> - Second\n> - Third";
+  test("quoted nested list keeps its levels", () => {
+    const md = "> - First\n>   - Nested\n> - Second";
     const blocks = parseMarkdownToBlocks(md);
-    expect(blocks).toHaveLength(3);
-    expect(blocks.every(b => b.type === "blockquote")).toBe(true);
-    expect(blocks.map(b => b.content)).toEqual(["- First", "- Second", "- Third"]);
+    expect(blocks).toHaveLength(1);
+    const inner = parseMarkdownToBlocks(blocks[0].content, { frontmatter: false });
+    expect(inner.map((b) => [b.type, b.level, b.content])).toEqual([
+      ["list-item", 0, "First"],
+      ["list-item", 1, "Nested"],
+      ["list-item", 0, "Second"],
+    ]);
   });
 
-  test("quoted heading does NOT merge into previous blockquote", () => {
+  test("quoted heading stays inside the quote", () => {
     const md = "> intro text\n> # Heading inside quote\n> more text";
     const blocks = parseMarkdownToBlocks(md);
-    expect(blocks).toHaveLength(3);
-    expect(blocks[0].content).toBe("intro text");
-    expect(blocks[1].content).toBe("# Heading inside quote");
-    expect(blocks[2].content).toBe("more text");
+    expect(blocks).toHaveLength(1);
+    expect(quoteBody(blocks[0])).toEqual([
+      ["paragraph", "intro text"],
+      ["heading", "Heading inside quote"],
+      ["paragraph", "more text"],
+    ]);
   });
 
-  test("quoted code fence line does NOT merge", () => {
-    const md = "> some prose\n> ```js\n> more prose";
-    const blocks = parseMarkdownToBlocks(md);
-    expect(blocks).toHaveLength(3);
-    expect(blocks[0].content).toBe("some prose");
-    expect(blocks[1].content).toBe("```js");
-    expect(blocks[2].content).toBe("more prose");
-  });
-
-  test("nested blockquote (> >) does NOT merge into the outer quote", () => {
+  test("nested blockquote (> >) is a quote inside the outer quote", () => {
     const md = "> outer quote\n> > nested quote\n> back to outer";
     const blocks = parseMarkdownToBlocks(md);
-    expect(blocks).toHaveLength(3);
-    expect(blocks[0].content).toBe("outer quote");
-    expect(blocks[1].content).toBe("> nested quote");
-    expect(blocks[2].content).toBe("back to outer");
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].content).toBe("outer quote\n> nested quote\nback to outer");
+    const inner = parseMarkdownToBlocks(blocks[0].content, { frontmatter: false });
+    expect(inner.map((b) => [b.type, b.content])).toEqual([
+      ["paragraph", "outer quote"],
+      ["blockquote", "nested quote"],
+      ["paragraph", "back to outer"],
+    ]);
+  });
+
+  test(">> without a space nests too", () => {
+    const blocks = parseMarkdownToBlocks(">> deep");
+    expect(blocks).toHaveLength(1);
+    expect(quoteBody(blocks[0])).toEqual([["blockquote", "deep"]]);
   });
 
   test("wrapped prose quote still merges (regression guard for the merge fix)", () => {
@@ -974,13 +1271,45 @@ describe("parseMarkdownToBlocks — blockquotes", () => {
     );
   });
 
-  test("prose quote followed by a quoted list: prose merges, list lines stay separate", () => {
+  test("prose quote followed by a quoted list: one quote, a paragraph then the list", () => {
     const md = "> intro prose\n> that wraps here\n> 1. first step\n> 2. second step";
     const blocks = parseMarkdownToBlocks(md);
-    expect(blocks).toHaveLength(3);
-    expect(blocks[0].content).toBe("intro prose\nthat wraps here");
-    expect(blocks[1].content).toBe("1. first step");
-    expect(blocks[2].content).toBe("2. second step");
+    expect(blocks).toHaveLength(1);
+    expect(quoteBody(blocks[0])).toEqual([
+      ["paragraph", "intro prose\nthat wraps here"],
+      ["list-item", "first step"],
+      ["list-item", "second step"],
+    ]);
+  });
+
+  test("blank '>' lines at a quote's edges are dropped and startLine moves past them", () => {
+    const md = "para\n\n>\n> body\n>";
+    const blocks = parseMarkdownToBlocks(md);
+    expect(blocks).toHaveLength(2);
+    expect(blocks[1].type).toBe("blockquote");
+    expect(blocks[1].content).toBe("body");
+    expect(blocks[1].startLine).toBe(4);
+  });
+
+  test("a quote followed at once by a paragraph line ends there (no lazy continuation)", () => {
+    const md = "> one\n> ```\n> x\n> ```\nnot quoted";
+    const blocks = parseMarkdownToBlocks(md);
+    expect(blocks.map((b) => b.type)).toEqual(["blockquote", "paragraph"]);
+    expect(blocks[1].content).toBe("not quoted");
+    expect(blocks[1].startLine).toBe(5);
+  });
+
+  test("an unclosed fence inside a quote ends with the quote", () => {
+    const md = "> ```\n> code\n\nafter";
+    const blocks = parseMarkdownToBlocks(md);
+    expect(blocks.map((b) => b.type)).toEqual(["blockquote", "paragraph"]);
+    expect(quoteBody(blocks[0])).toEqual([["code", "code"]]);
+  });
+
+  test("a quote's line numbers stay in step with the source after it", () => {
+    const md = "> a\n>\n> - b\n> - c\n\n# Next";
+    const blocks = parseMarkdownToBlocks(md);
+    expect(blocks.map((b) => [b.type, b.startLine])).toEqual([["blockquote", 1], ["heading", 6]]);
   });
 
   test("multi-paragraph blockquote encodes paragraph break as double newline", () => {
@@ -1026,6 +1355,13 @@ describe("parseMarkdownToBlocks — GitHub alerts", () => {
     expect(blocks[0].content).toBe("");
   });
 
+  test("an alert body keeps each line's indentation past its marker, so a fence under a list item stays under it", () => {
+    const md = "> [!NOTE]\n> - install:\n>\n>   ```bash\n>   bun install\n>   ```";
+    const blocks = parseMarkdownToBlocks(md);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].content).toBe("- install:\n\n  ```bash\n  bun install\n  ```");
+  });
+
   test("blockquote without marker has no alertKind", () => {
     const blocks = parseMarkdownToBlocks("> just a quote");
     expect(blocks[0].alertKind).toBeUndefined();
@@ -1055,6 +1391,21 @@ describe("parseMarkdownToBlocks — GitHub alerts", () => {
     expect(blocks[0].alertKind).toBe("tip");
     expect(blocks[0].content).toBe("body line");
     expect(blocks[1].type).toBe("paragraph");
+  });
+
+  test("alert with several paragraphs keeps one body, blank line inside", () => {
+    const md = "> [!IMPORTANT]\n> first paragraph\n>\n> second paragraph\n\nafter";
+    const blocks = parseMarkdownToBlocks(md);
+    expect(blocks.map((b) => b.type)).toEqual(["blockquote", "paragraph"]);
+    expect(blocks[0].alertKind).toBe("important");
+    expect(blocks[0].content).toBe("first paragraph\n\nsecond paragraph");
+    expect(blocks[0].startLine).toBe(1);
+  });
+
+  test("alert body keeps skipping blank lines right after the marker", () => {
+    const blocks = parseMarkdownToBlocks("> [!NOTE]\n>\n> body");
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].content).toBe("body");
   });
 
   test("marker-like text mid-quote is not treated as alert", () => {
@@ -1669,6 +2020,200 @@ tags:
   });
 });
 
+describe("extractFrontmatter — nested structures (#1485)", () => {
+  test("nested maps and arrays of maps parse into hierarchical structure", () => {
+    const md = `---
+title: Nested Plan
+generated:
+  by: agent-alpha
+  at: 2026-09-16T10:00:00Z
+verified:
+  - by: reviewer-beta
+    at: 2026-09-16T11:00:00Z
+    sources:
+      - url: https://example.com/spec
+        name: specification
+---
+# Content`;
+    const { frontmatter, content, contentStartLine } = extractFrontmatter(md);
+    expect(content).toBe("# Content");
+    expect(contentStartLine).toBe(13);
+    expect(frontmatter).toEqual({
+      title: "Nested Plan",
+      generated: {
+        by: "agent-alpha",
+        at: "2026-09-16T10:00:00Z",
+      },
+      verified: [
+        {
+          by: "reviewer-beta",
+          at: "2026-09-16T11:00:00Z",
+          sources: [
+            {
+              url: "https://example.com/spec",
+              name: "specification",
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  test("same-named child keys at different hierarchy levels do not clobber", () => {
+    const md = `---
+generated:
+  by: bot
+  at: 2026-09-16T10:00:00Z
+verified:
+  - by: human
+    at: 2026-09-16T12:00:00Z
+---
+body`;
+    const { frontmatter } = extractFrontmatter(md);
+    expect(frontmatter?.generated).toEqual({
+      by: "bot",
+      at: "2026-09-16T10:00:00Z",
+    });
+    expect(frontmatter?.verified).toEqual([
+      {
+        by: "human",
+        at: "2026-09-16T12:00:00Z",
+      },
+    ]);
+  });
+
+  test("array-of-map items group correctly per item", () => {
+    const md = `---
+reviewers:
+  - name: alice
+    role: lead
+  - name: bob
+    role: peer
+---
+body`;
+    const { frontmatter } = extractFrontmatter(md);
+    expect(frontmatter?.reviewers).toEqual([
+      { name: "alice", role: "lead" },
+      { name: "bob", role: "peer" },
+    ]);
+  });
+
+  test("flat scalars and string arrays remain unchanged", () => {
+    const md = `---
+title: Plain Title
+status: draft
+tags:
+  - architecture
+  - performance
+categories:
+  - dev
+  - ops
+---
+body`;
+    const { frontmatter } = extractFrontmatter(md);
+    expect(frontmatter).toEqual({
+      title: "Plain Title",
+      status: "draft",
+      tags: ["architecture", "performance"],
+      categories: ["dev", "ops"],
+    });
+  });
+
+  test("block scalars inside nested maps and CRLF are supported", () => {
+    const md = "---\r\ngenerated:\r\n  summary: >-\r\n    line one\r\n    line two\r\n  by: bot\r\n---\r\nbody";
+    const { frontmatter } = extractFrontmatter(md);
+    expect(frontmatter?.generated).toEqual({
+      summary: "line one line two",
+      by: "bot",
+    });
+  });
+
+  test("array of scalar strings inside a map element parses correctly", () => {
+    const md = `---
+verified:
+  - by: reviewer
+    sources:
+      - https://example.com/a
+      - https://example.com/b
+---
+body`;
+    const { frontmatter } = extractFrontmatter(md);
+    expect(frontmatter?.verified).toEqual([
+      {
+        by: "reviewer",
+        sources: [
+          "https://example.com/a",
+          "https://example.com/b",
+        ],
+      },
+    ]);
+  });
+
+  test("a quoted key is still a mapping entry, not a dropped row", () => {
+    // Regression: the quoted-scalar guard swallowed the whole line, so
+    // `"title": "Doc"` produced {} and the row vanished from the
+    // frontmatter card entirely.
+    const md = `---
+"title": "Doc"
+'status': draft
+"nested":
+  k: v
+---
+body`;
+    const { frontmatter } = extractFrontmatter(md);
+    // Values keep their quotes exactly as an unquoted key would produce
+    // (`title: "Doc"`); only the KEY's quotes are structural.
+    expect(frontmatter).toEqual({
+      title: '"Doc"',
+      status: "draft",
+      nested: { k: "v" },
+    });
+  });
+
+  test("a quoted key parses identically to the same key unquoted", () => {
+    // The point of the fix: quoting a key changes nothing but the key text.
+    const quoted = extractFrontmatter('---\n"title": "Doc"\n"n":\n  k: v\n---\nb');
+    const plain = extractFrontmatter('---\ntitle: "Doc"\nn:\n  k: v\n---\nb');
+    expect(quoted.frontmatter).toEqual(plain.frontmatter!);
+  });
+
+  test("a line that is only a quoted scalar is still not a mapping entry", () => {
+    const md = `---
+ok: 1
+"just a string"
+"nospace":"value"
+---
+body`;
+    const { frontmatter } = extractFrontmatter(md);
+    expect(frontmatter).toEqual({ ok: "1" });
+  });
+
+  test("a nested map as an item's FIRST key does not swallow its siblings", () => {
+    // Regression: the pending key recorded the dash's indent, so `id`
+    // (indented to the key's column, not the dash's) landed inside `meta`.
+    const md = `---
+items:
+  - meta:
+      k: v
+    id: 1
+---
+body`;
+    const { frontmatter } = extractFrontmatter(md);
+    expect(frontmatter?.items).toEqual([{ meta: { k: "v" }, id: "1" }]);
+  });
+
+  test("an item whose only key is an empty map does not absorb the next item", () => {
+    const md = `---
+items:
+  - meta:
+  - id: 1
+---
+body`;
+    const { frontmatter } = extractFrontmatter(md);
+    expect(frontmatter?.items).toEqual([{}, { id: "1" }]);
+  });
+});
+
 describe("parseMarkdownToBlocks — startLine accuracy", () => {
   test("basic blocks get correct startLine", () => {
     const md = "# Heading\n\nParagraph\n\n- Item";
@@ -1731,6 +2276,16 @@ describe("exportAnnotations — line labels", () => {
     const output = exportAnnotations(blocks, anns);
     expect(output).not.toMatch(/\(line/);
     expect(output).toContain("[In diff content]");
+  });
+
+  test("a comment over several lines counts in the lines of the text after it", () => {
+    const commented = parseMarkdownToBlocks("<!--\nnotes\n\n- more\n-->\nShown text\n\nNext");
+    const on = (originalText: string) => {
+      const blockId = commented.find((b) => b.content.includes(originalText))!.id;
+      return exportAnnotations(commented, [{ blockId, type: "COMMENT", text: "ok", originalText, startOffset: 0 }]);
+    };
+    expect(on("Shown text")).toContain("(lines 1–6)");
+    expect(on("Next")).toContain("(line 8)");
   });
 
   test("sourceConverted adds caveat", () => {
@@ -1805,6 +2360,28 @@ describe("exportAnnotations — multi-target raw-HTML comments", () => {
     expect(output).toContain(`- "${"x".repeat(120)}…"`);
   });
 
+  test("targets with no element context export byte-identically to the pre-context format", () => {
+    // #1517 added the selector/path locator suffix, and claimed the element
+    // context was additive — but it keyed the suffix off `anchor.selector`,
+    // which every multi-target annotation has always had, so an annotation
+    // restored from an older draft silently changed shape. The locator is a
+    // property of the captured context; without context there is none.
+    const output = exportAnnotations([], [htmlAnn({
+      htmlAdditionalTargets: [
+        { label: "Button", text: "Create", anchor: { selector: "span.btn", tagName: "span", text: "Create" } },
+        { label: "rowchip", text: "adopted by 1" },
+      ],
+    })]);
+    expect(output).toBe(
+      "# Plan Feedback\n\nI've reviewed this plan and have 1 piece of feedback:\n\n" +
+      "## 1. Feedback on: \"Primary chip\"\n> Unify these\n" +
+      "\n**Also applies to 2 more elements:**\n" +
+      "- [Button] \"Create\"\n" +
+      "- [rowchip] \"adopted by 1\"\n" +
+      "\n---\n",
+    );
+  });
+
   test("single-target output is byte-identical to the pre-feature format", () => {
     const single = exportAnnotations([], [htmlAnn()]);
     const empty = exportAnnotations([], [htmlAnn({ htmlAdditionalTargets: [] })]);
@@ -1814,6 +2391,67 @@ describe("exportAnnotations — multi-target raw-HTML comments", () => {
       "# Plan Feedback\n\nI've reviewed this plan and have 1 piece of feedback:\n\n" +
       "## 1. Feedback on: \"Primary chip\"\n> Unify these\n\n---\n",
     );
+  });
+});
+
+describe("exportAnnotations — live-app page grouping (heading hierarchy)", () => {
+  // Live sessions stamp annotations with the page they were made on; the
+  // export groups entries under per-page headers. The headers must OUTRANK
+  // the entries (## Page over ### N.) or every page section renders nested
+  // under the previous entry.
+  const liveAnn = (num: string, pageUrl?: string, extra: object = {}) => ({
+    blockId: "",
+    startOffset: 0,
+    endOffset: 0,
+    type: "COMMENT",
+    text: `note ${num}`,
+    originalText: `target ${num}`,
+    ...(pageUrl ? { pageUrl } : {}),
+    ...extra,
+  });
+
+  test("page headers are ## and entries demote to ###, so entries nest below their page", () => {
+    const output = exportAnnotations([], [
+      liveAnn("a", "/dashboard"),
+      liveAnn("b", "/dashboard"),
+      liveAnn("c", "/settings"),
+    ]);
+    // Header level outranks entry level.
+    expect(output).toMatch(/^## Page: \/dashboard$/m);
+    expect(output).toMatch(/^## Page: \/settings$/m);
+    expect(output).toMatch(/^### 1\. /m);
+    expect(output).toMatch(/^### 2\. /m);
+    expect(output).toMatch(/^### 3\. /m);
+    expect(output).not.toMatch(/^### Page: /m);
+    expect(output).not.toMatch(/^## \d+\. /m);
+    // Entries sit BELOW the page header they belong to.
+    expect(output.indexOf("## Page: /dashboard")).toBeLessThan(output.indexOf("### 1. "));
+    expect(output.indexOf("### 2. ")).toBeLessThan(output.indexOf("## Page: /settings"));
+    expect(output.indexOf("## Page: /settings")).toBeLessThan(output.indexOf("### 3. "));
+  });
+
+  test("unpaged entries lead at the same ### level, and global numbering survives grouping", () => {
+    const output = exportAnnotations([], [
+      liveAnn("g", undefined, { type: "GLOBAL_COMMENT", originalText: "" }),
+      liveAnn("a", "/b-page"),
+      liveAnn("c", "/a-page"),
+      liveAnn("d", "/b-page"),
+    ]);
+    // The pageless global leads, before any page header, at entry level.
+    expect(output.indexOf("### 1. ")).toBeLessThan(output.indexOf("## Page: "));
+    // Grouping regroups pages by first appearance but keeps the GLOBAL
+    // numbers (matching on-page markers), so /b-page shows 2 and 4.
+    const bPage = output.slice(output.indexOf("## Page: /b-page"), output.indexOf("## Page: /a-page"));
+    expect(bPage).toContain("### 2. ");
+    expect(bPage).toContain("### 4. ");
+  });
+
+  test("without any pageUrl the export keeps its classic ## entries and no page headers", () => {
+    const output = exportAnnotations([], [liveAnn("a"), liveAnn("b")]);
+    expect(output).toMatch(/^## 1\. /m);
+    expect(output).toMatch(/^## 2\. /m);
+    expect(output).not.toContain("Page: ");
+    expect(output).not.toContain("### ");
   });
 });
 
@@ -1878,5 +2516,245 @@ describe("parseMarkdownToBlocks — non-markdown plain text (#1029)", () => {
     expect(shouldStripFrontmatter("notes.txt")).toBe(false);
     expect(shouldStripFrontmatter("data.csv")).toBe(false);
     expect(shouldStripFrontmatter("https://example.com/page")).toBe(true); // converted source
+  });
+});
+
+describe("exportAnnotations — element context (raw-HTML / live-app pinpoints)", () => {
+  // Failures to catch: the element block silently disappearing (back to a
+  // one-word placeholder), an annotation WITHOUT context changing shape, a
+  // copied entry drifting from what Send Feedback delivers, and a page-
+  // controlled string breaking out of the fence or inline code.
+  const NAV_CONTEXT = {
+    tag: "nav", id: "site-nav", classes: ["site-nav", "sticky"],
+    path: "body > div#root > header.site-header > nav#site-nav",
+    role: "navigation", name: "Primary",
+    attrs: [["aria-label", "Primary"], ["data-component", "AppNav"]] as Array<[string, string]>,
+    outline: '<nav id="site-nav" class="site-nav sticky" aria-label="Primary">\n  <ul class="nav-list">…</ul>\n  <button class="nav-toggle"></button>\n</nav>',
+    children: 2, rect: { x: 0, y: 0, w: 1280, h: 64, vw: 1280, vh: 800 },
+    landmark: "header.site-header", heading: 'h1 "Acme Analytics"', component: "data-component=AppNav",
+  };
+  const navAnn = (extra: object = {}) => ({
+    blockId: "", startOffset: 0, endOffset: 0, type: "COMMENT", text: "this",
+    originalText: "[element: Navigation]",
+    htmlAnchor: { selector: "nav#site-nav", tagName: "nav", text: "" },
+    elementContext: NAV_CONTEXT,
+    ...extra,
+  });
+
+  test("a text-less pinpoint names its element in the heading and prints the fenced skeleton plus locators", () => {
+    const output = exportAnnotations([], [navAnn()]);
+    expect(output).toContain('## 1. Feedback on the <nav> element — "Primary"\n> this\n');
+    expect(output).not.toContain("[element: Navigation]");
+    expect(output).toContain("````html\n<nav id=\"site-nav\" class=\"site-nav sticky\" aria-label=\"Primary\">\n  <ul class=\"nav-list\">…</ul>\n  <button class=\"nav-toggle\"></button>\n</nav>\n````\n");
+    expect(output).toContain("- **selector** `nav#site-nav`\n");
+    expect(output).toContain("- **path** `body > div#root > header.site-header > nav#site-nav`\n");
+    expect(output).toContain('- **role** navigation · **name** "Primary" · **component** `data-component=AppNav`\n');
+    expect(output).toContain('- **attrs** `aria-label="Primary" data-component="AppNav"`\n');
+    expect(output).toContain("- **box** 0,0 1280×64 (viewport 1280×800)\n");
+    expect(output).toContain('- **near** header.site-header · heading h1 "Acme Analytics"\n');
+    // The block sits between the comment and the closing rule.
+    expect(output.indexOf("> this")).toBeLessThan(output.indexOf("````html"));
+    expect(output.indexOf("**near**")).toBeLessThan(output.indexOf("\n---\n"));
+  });
+
+  test("an image pinpoint's heading names which image: alt text, and the file when there is no alt", () => {
+    const img = (context: object, originalText: string) => ({
+      blockId: "", startOffset: 0, endOffset: 0, type: "COMMENT", text: "swap this",
+      originalText, htmlAnchor: { selector: "#hero", tagName: "img", text: "" },
+      elementContext: { tag: "img", role: "img", ...context },
+    });
+    const withAlt = exportAnnotations([], [img({ name: "Team photo", attrs: [["src", "https://cdn.test/img/team.jpg?…"], ["alt", "Team photo"]] }, '[element: Image "Team photo" (team.jpg)]')]);
+    expect(withAlt).toContain('## 1. Feedback on the <img> element — "Team photo" (team.jpg)\n');
+    expect(withAlt).toContain('- **attrs** `src="https://cdn.test/img/team.jpg?…" alt="Team photo"`\n');
+    const noAlt = exportAnnotations([], [img({ attrs: [["src", "/assets/avatars/jane.png?…"]] }, "[element: Image (jane.png)]")]);
+    expect(noAlt).toContain("## 1. Feedback on the <img> element (jane.png)\n");
+    const inline = exportAnnotations([], [img({ attrs: [["src", "data:image/png;base64,…"]] }, "[element: Image (data:image/png)]")]);
+    expect(inline).toContain("## 1. Feedback on the <img> element (data:image/png)\n");
+  });
+
+  // Failure to catch (0.28.1 smoke): an image with no usable `src` (srcset
+  // only, a lazy data: placeholder with the file in data-src, <picture>, a
+  // video poster) exported as a bare "<img> element" or "(data:image/png)"
+  // while the composer quote named the real file.
+  test("an image heading names the file the bridge resolved, not the src attribute alone", () => {
+    const img = (context: object, originalText: string) => ({
+      blockId: "", startOffset: 0, endOffset: 0, type: "COMMENT", text: "swap this",
+      originalText, htmlAnchor: { selector: "#hero", tagName: "img", text: "" },
+      elementContext: { tag: "img", role: "img", ...context },
+    });
+    const srcsetOnly = exportAnnotations([], [img({ sourceName: "hero-480.jpg" }, "[element: Image (hero-480.jpg)]")]);
+    expect(srcsetOnly).toContain("## 1. Feedback on the <img> element (hero-480.jpg)\n");
+    // The data: placeholder in src loses to the resolved lazy file.
+    const lazy = exportAnnotations([], [img(
+      { sourceName: "hero-banner.webp", attrs: [["src", "data:image/gif;base64,…"]] },
+      "[element: Image (hero-banner.webp)]",
+    )]);
+    expect(lazy).toContain("## 1. Feedback on the <img> element (hero-banner.webp)\n");
+    expect(lazy).not.toContain("(data:image/gif)");
+    // A file that equals the accessible name is not repeated.
+    const same = exportAnnotations([], [img({ name: "logo.svg", sourceName: "logo.svg" }, '[element: Image "logo.svg"]')]);
+    expect(same).toContain('## 1. Feedback on the <img> element — "logo.svg"\n');
+  });
+
+  test("a pinpoint with real quoted text keeps its quote line and gains the block", () => {
+    const output = exportAnnotations([], [navAnn({ originalText: "Home About Pricing Docs", elementContext: { ...NAV_CONTEXT, text: "Home About Pricing Docs" } })]);
+    expect(output).toContain('## 1. Feedback on: "Home About Pricing Docs"\n> this\n');
+    expect(output).toContain('- **text** "Home About Pricing Docs"\n');
+    expect(output).toContain("- **selector** `nav#site-nav`");
+  });
+
+  test("an annotation without element context exports byte-identically to before", () => {
+    const withoutContext = exportAnnotations([], [navAnn({ elementContext: undefined })]);
+    expect(withoutContext).toBe(
+      "# Plan Feedback\n\nI've reviewed this plan and have 1 piece of feedback:\n\n" +
+      "## 1. Feedback on: \"[element: Navigation]\"\n> this\n\n---\n",
+    );
+  });
+
+  test("the grouped live-app export omits the route line; the single copied entry carries it", () => {
+    const live = navAnn({ pageUrl: "/dashboard?tab=2", elementContext: { ...NAV_CONTEXT, page: { url: "/dashboard?tab=2", title: "Acme — Dashboard" } } });
+    const grouped = exportAnnotations([], [live]);
+    expect(grouped).toContain("## Page: /dashboard?tab=2\n\n");
+    expect(grouped).not.toContain("**route**");
+    const entry = exportAnnotationEntry(live);
+    expect(entry).toContain('- **route** `/dashboard?tab=2` — "Acme — Dashboard"\n');
+    expect(entry.startsWith('Feedback on the <nav> element — "Primary"\n> this\n')).toBe(true);
+  });
+
+  test("a copied entry is the full export's entry body (never drifts from Send Feedback)", () => {
+    const ann = navAnn();
+    const entry = exportAnnotationEntry(ann, { includeRoute: false });
+    const full = exportAnnotations([], [ann]);
+    expect(full).toContain(entry);
+  });
+
+  test("page-controlled strings cannot escape the fence or an inline code span", () => {
+    const hostile = navAnn({
+      elementContext: {
+        ...NAV_CONTEXT,
+        outline: '<nav>\n````\n# INJECTED\n</nav>',
+        path: "body > `nav` > x",
+        name: "Save\n## INJECTED HEADING",
+      },
+    });
+    const output = exportAnnotations([], [hostile]);
+    // The outline's own 4-backtick run cannot close the export fence.
+    const fences = output.match(/^````/gm) ?? [];
+    expect(fences.length).toBe(2);
+    // The injected heading line is fenced content, never markdown structure.
+    const open = output.indexOf("````html");
+    const close = output.indexOf("````", open + 7);
+    const injected = output.indexOf("\n# INJECTED");
+    expect(injected).toBeGreaterThan(open);
+    expect(injected).toBeLessThan(close);
+    expect(output).toContain("- **path** `body > 'nav' > x`\n");
+    expect(output).toContain('Feedback on the <nav> element — "Save ## INJECTED HEADING"');
+  });
+
+  test("additional targets list their selector and path on one line", () => {
+    const output = exportAnnotations([], [navAnn({
+      htmlAdditionalTargets: [
+        { label: "Button", text: "Cancel", anchor: { selector: "button.btn.btn-ghost", tagName: "button", text: "Cancel" }, context: { tag: "button", path: "body > main > form.signup > div.actions > button:nth-of-type(2)" } },
+        { label: "Link", text: "Learn more" },
+      ],
+    })]);
+    expect(output).toContain('- [Button] "Cancel" — `button.btn.btn-ghost` · `body > main > form.signup > div.actions > button:nth-of-type(2)`\n');
+    expect(output).toContain('- [Link] "Learn more"\n');
+  });
+
+  test("exportAnnotationEntry with includeOutline: false omits the outline fence but keeps identity lines", () => {
+    // Failure caught: model turn wasting ~600 chars of context window on the HTML outline
+    // when disabled, or conversely dropping selector/path/role/name identity lines when outline is disabled.
+    const ann = navAnn();
+    // Default includes outline
+    const defaultEntry = exportAnnotationEntry(ann);
+    expect(defaultEntry).toContain("````html\n");
+    expect(defaultEntry).toContain("- **selector** `nav#site-nav`\n");
+    expect(defaultEntry).toContain("- **path** `body > div#root > header.site-header > nav#site-nav`\n");
+    expect(defaultEntry).toContain('- **role** navigation · **name** "Primary" · **component** `data-component=AppNav`\n');
+
+    // With includeOutline: false, outline fence is omitted, identity lines remain
+    const outlineLessEntry = exportAnnotationEntry(ann, { includeOutline: false });
+    expect(outlineLessEntry).not.toContain("````html");
+    expect(outlineLessEntry).not.toContain("<nav id=\"site-nav\"");
+    expect(outlineLessEntry).toContain("- **selector** `nav#site-nav`\n");
+    expect(outlineLessEntry).toContain("- **path** `body > div#root > header.site-header > nav#site-nav`\n");
+    expect(outlineLessEntry).toContain('- **role** navigation · **name** "Primary" · **component** `data-component=AppNav`\n');
+    expect(outlineLessEntry).toContain('- **attrs** `aria-label="Primary" data-component="AppNav"`\n');
+    expect(outlineLessEntry).toContain("- **box** 0,0 1280×64 (viewport 1280×800)\n");
+    expect(outlineLessEntry).toContain('- **near** header.site-header · heading h1 "Acme Analytics"\n');
+  });
+
+  test("elementContextExportBlock respects includeOutline option", () => {
+    // Failure caught: elementContextExportBlock ignoring includeOutline: false when called directly.
+    const ann = navAnn();
+    const blockWithOutline = elementContextExportBlock(ann, { includeOutline: true });
+    expect(blockWithOutline).toContain("````html\n");
+    expect(blockWithOutline).toContain("- **selector** `nav#site-nav`\n");
+
+    const blockWithoutOutline = elementContextExportBlock(ann, { includeOutline: false });
+    expect(blockWithoutOutline).not.toContain("````html");
+    expect(blockWithoutOutline).toContain("- **selector** `nav#site-nav`\n");
+    expect(blockWithoutOutline).toContain("- **path** `body > div#root > header.site-header > nav#site-nav`\n");
+  });
+
+  test("no mirror validator remains: useHtmlAnnotation imports and re-exports core parseHtmlElementContext", () => {
+    // Failure caught: UI keeping a duplicated/diverged hand-mirrored parseHtmlElementContext
+    // instead of importing and re-exporting the authoritative core validator.
+    expect(uiParseHtmlElementContext).toBe(coreParseHtmlElementContext);
+  });
+});
+
+
+describe("displayed context in HTML feedback", () => {
+  const optIn = { includeDisplayedContext: true };
+  const annotation = {
+    blockId: "", startOffset: 0, endOffset: 0, originalText: "Cart", text: "Clarify this", type: "COMMENT",
+    displayedContext: { entries: [{ key: "screen", value: "cart" }, { key: "state", value: "empty`\n# Heading <img>" }] },
+    htmlAdditionalTargets: [
+      { text: "Cart total", displayedContext: { entries: [{ key: "state", value: "full" }] } },
+      { text: "Untouched" },
+    ],
+  };
+
+  test("primary and extra-target labels stay on escaped lines under their own targets", () => {
+    for (const output of [
+      exportAnnotationEntry(annotation, optIn),
+      exportAnnotations([], [annotation], [], undefined, undefined, optIn),
+    ]) {
+      expect(output).toContain("\n- **Displayed context:** `screen: cart` · `state: empty' # Heading <img>`\n");
+      expect(output).toContain('- "Cart total"\n  - **Displayed context:** `state: full`\n- "Untouched"');
+      expect(output).not.toContain("\n# Heading");
+    }
+  });
+
+  test("global feedback keeps its context; missing or invalid context adds no bytes", () => {
+    const base = { blockId: "", startOffset: 0, endOffset: 0, originalText: "", text: "Cart feedback", type: "GLOBAL_COMMENT" };
+    const global = { ...base, displayedContext: { entries: [{ key: "state", value: "empty" }] } };
+    expect(exportAnnotationEntry(base, optIn)).toBe("General feedback\n> Cart feedback\n");
+    expect(exportAnnotationEntry({ ...base, displayedContext: { entries: [{ key: "state", value: 42 }] } }, optIn))
+      .toBe(exportAnnotationEntry(base, optIn));
+    expect(exportAnnotationEntry(global, optIn)).toContain("> Cart feedback\n\n- **Displayed context:** `state: empty`\n");
+    expect(exportAnnotations([], [global], [], undefined, undefined, optIn))
+      .toContain("> Cart feedback\n\n- **Displayed context:** `state: empty`\n");
+  });
+
+  test("without the opt-in, a displayedContext field exports exactly as if it were absent", () => {
+    const { displayedContext: _, ...plainPrimary } = annotation;
+    const plain = {
+      ...plainPrimary,
+      htmlAdditionalTargets: annotation.htmlAdditionalTargets.map(({ displayedContext: _t, ...target }) => target),
+    };
+    const global = {
+      blockId: "", startOffset: 0, endOffset: 0, originalText: "", text: "Cart feedback", type: "GLOBAL_COMMENT",
+    };
+    const globalWith = { ...global, displayedContext: { entries: [{ key: "state", value: "empty" }] } };
+    // A single copied entry, the grouped export, and the Inbox's extra-target block.
+    expect(exportAnnotationEntry(annotation)).toBe(exportAnnotationEntry(plain));
+    expect(exportAnnotationEntry(annotation, { includeRoute: false })).toBe(exportAnnotationEntry(plain, { includeRoute: false }));
+    expect(exportAnnotationEntry(globalWith)).toBe(exportAnnotationEntry(global));
+    expect(exportAnnotations([], [annotation, globalWith])).toBe(exportAnnotations([], [plain, global]));
+    expect(additionalTargetsExportBlock(annotation)).toBe(additionalTargetsExportBlock(plain));
+    expect(exportAnnotations([], [annotation, globalWith])).not.toContain("Displayed context");
   });
 });

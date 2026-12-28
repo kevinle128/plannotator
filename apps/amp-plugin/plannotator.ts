@@ -31,9 +31,17 @@ interface RunResult {
   error?: string;
 }
 
+interface ReviewDecision {
+  decision: "approved" | "dismissed" | "annotated";
+  message: string;
+}
+
 interface AnnotateDecision {
   decision: "approved" | "dismissed" | "annotated";
   feedback?: string;
+  /** A Done with nothing to send (#1701): `feedback` is the zero-state
+   *  sentence and nothing is delivered. Absent from an older CLI. */
+  nothingToSend?: boolean;
 }
 
 interface ExitState {
@@ -63,7 +71,7 @@ export default function plannotatorAmpPlugin(amp: PluginAPI) {
       description: "Open Plannotator code review for the current workspace changes.",
     },
     async (ctx) => {
-      const result = await runPlannotator(amp, ctx, ["review"]);
+      const result = await runPlannotator(amp, ctx, ["review", "--json"]);
       await handleReviewResult(ctx, result);
     },
   );
@@ -73,19 +81,19 @@ export default function plannotatorAmpPlugin(amp: PluginAPI) {
     {
       title: "Review changes or PR",
       category: CATEGORY,
-      description: "Open Plannotator code review for local changes, a PR/MR URL, or review arguments.",
+      description: "Open Plannotator code review for local changes, another directory, or a PR/MR URL.",
     },
     async (ctx) => {
       const target = await ctx.ui.input({
         title: "Review changes or PR",
-        helpText: "Leave blank for local git changes, or enter a GitHub PR/GitLab MR URL or review arguments such as --git.",
+        helpText: "Leave blank for local git changes, or enter one directory (quote paths with spaces), a PR/MR URL, or review arguments such as --git or --base <ref> (open against a specific base, session-only).",
         submitButtonText: "Review",
       });
 
       const reviewArgs = parseReviewTargetInput(target);
       if (!reviewArgs) return;
 
-      const result = await runPlannotator(amp, ctx, ["review", ...reviewArgs]);
+      const result = await runPlannotator(amp, ctx, ["review", ...reviewArgs, "--json"]);
       await handleReviewResult(ctx, result);
     },
   );
@@ -163,6 +171,385 @@ export default function plannotatorAmpPlugin(amp: PluginAPI) {
       await handleAnnotateResult(ctx, result, { kind: "message" });
     },
   );
+
+  amp.registerCommand(
+    "plannotator-inbox",
+    {
+      title: "Open Inbox",
+      category: CATEGORY,
+      description: "Open the Plannotator Inbox in the browser and show its address.",
+    },
+    async (ctx) => {
+      // Starts a stopped Inbox in the background, opens it and prints its URL; returns at once.
+      const result = await runPlannotator(amp, ctx, ["inbox", "--open"]);
+      await ctx.ui.notify(inboxOpenedMessage(result));
+    },
+  );
+
+  for (const word of ["off", "on"] as const) {
+    amp.registerCommand(
+      `plannotator-inbox-${word}`,
+      { title: word === "off" ? "Inbox off" : "Inbox on", category: CATEGORY },
+      async (ctx) => {
+        const result = await runPlannotator(amp, ctx, ["inbox", word]);
+        const [notice, ...rest] = result.stdout.trim().split("\n");
+        if (result.error || result.status !== 0 || !notice || rest.length === 0) {
+          await ctx.ui.notify(inboxOpenedMessage(result));
+          return;
+        }
+        await ctx.ui.notify(notice);
+        if (ctx.thread) await ctx.thread.append([{ type: "user-message", content: rest.join("\n") }]);
+      },
+    );
+  }
+
+  try {
+    const inbox = new AmpInbox(amp);
+    amp.onDispose?.(() => inbox.dispose());
+    inbox.start();
+  } catch (error) {
+    amp.logger.log(`[plannotator] the Inbox connection did not start (${errorText(error)})`);
+  }
+}
+
+/**
+ * The Plannotator Inbox in Amp threads, as the Hermes Agent plugin does it: one `plannotator inbox connection`
+ * process beside this plugin process (which serves every thread of this Amp), speaking JSON lines. Each Amp thread is
+ * an Inbox session under its own thread id: the `plannotator_inbox` tool signs as the thread that called it
+ * (`ctx.thread.id`), and a reply to that thread comes back into it alone, with `appendUserMessage`, once its turn is
+ * over. The connection process keeps every reply going in once (claims, lease, acknowledgement); this side answers
+ * each `deliver` with `delivered` or `failed`, and never appends one reply id twice.
+ */
+// The Inbox finds this plugin by this exact line (AMP_PLUGIN_INBOX_MARK in packages/server/inbox-agents.ts).
+const INBOX_CONNECTION_ARGS = ["inbox", "connection", "--host", "amp"];
+export const INBOX_RETRY_MS = 30_000;
+const INBOX_READY_TIMEOUT_MS = 10_000;
+const INBOX_CALL_TIMEOUT_MS = 180_000;
+/** Threads this process remembers to open again after the connection restarts; the oldest is closed first. */
+export const INBOX_THREADS_KEPT = 50;
+const INBOX_DELIVERED_KEPT = 500;
+/** `plannotator inbox connection` refused its arguments: a CLI older than Amp's connection; no retry until reload. */
+const INBOX_USAGE_EXIT = 2;
+
+export interface InboxLinkProcess {
+  write(line: string): boolean;
+  lines: AsyncIterable<string>;
+  close(): void;
+  exited: Promise<number | null>;
+}
+
+export interface AmpInboxDeps {
+  open?: () => Promise<InboxLinkProcess | null>;
+  retryMs?: number;
+  readyTimeoutMs?: number;
+  cwd?: () => string;
+}
+
+type InboxEvent = Record<string, unknown>;
+type InboxToolSpec = { name: string; description: string; parameters: Record<string, unknown> };
+type AmpEventContext = { system?: { workspaceRoot?: unknown } };
+
+export class AmpInbox {
+  private link: InboxLinkProcess | null = null;
+  private on = false;
+  private spec: InboxToolSpec | null = null;
+  private tool: { unsubscribe(): void } | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private disposed = false;
+  private ids = 0;
+  private readonly calls = new Map<number, (event: InboxEvent | null) => void>();
+  private readonly threads = new Map<string, string>();
+  /** Threads in a turn, so a session opened again mid-turn (a restart, the switch) is never taken for idle. */
+  private readonly busy = new Set<string>();
+  /** Each reply id's append, by `<thread>\n<id>`: null once it went in, else why not. */
+  private readonly delivered = new Map<string, Promise<string | null>>();
+
+  constructor(
+    private readonly amp: PluginAPI,
+    private readonly deps: AmpInboxDeps = {},
+  ) {
+    amp.on("agent.start", (event, ctx) => {
+      this.turn(event.thread.id, true, this.cwdOf(ctx as AmpEventContext));
+    });
+    amp.on("agent.end", (event) => {
+      const thread = event.thread.id;
+      if (!this.threads.has(thread)) return;
+      const words = event.status === "done" ? lastAssistantText(event.messages) : "";
+      if (words && this.on) this.send({ type: "words", session: thread, text: words });
+      this.turn(thread, false);
+    });
+  }
+
+  start(): void {
+    if (this.disposed || this.link) return;
+    void this.connect().catch((error) => this.amp.logger.log(`[plannotator] Inbox connection: ${errorText(error)}`));
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.tool?.unsubscribe();
+    this.tool = null;
+    this.link?.close();
+    this.link = null;
+  }
+
+  private async connect(): Promise<void> {
+    // Mirrors inboxRegistryFileOf (packages/shared/inbox/agent-link.ts): no Inbox ever ran here, so nothing to start yet.
+    if (!this.deps.open && !existsSync(join(getPlannotatorDataDir(), "inbox", "inbox.json"))) return this.retry(false);
+    const link = await (this.deps.open ?? (() => spawnInboxConnection()))();
+    if (!link) return this.retry(false);
+    if (this.disposed) return link.close();
+    this.link = link;
+    let ready = false;
+    const readyTimer = setTimeout(() => {
+      if (!ready) link.close();
+    }, this.deps.readyTimeoutMs ?? INBOX_READY_TIMEOUT_MS);
+    try {
+      for await (const line of link.lines) {
+        let event: InboxEvent;
+        try {
+          event = JSON.parse(line) as InboxEvent;
+        } catch {
+          continue;
+        }
+        if (!event || typeof event !== "object") continue;
+        if (event.type === "ready") {
+          ready = true;
+          clearTimeout(readyTimer);
+          const tool = event.tool as InboxToolSpec | null;
+          if (!tool) {
+            this.amp.logger.log(`[plannotator] no Inbox tool: ${String(event.why ?? "")}`);
+            link.close();
+            continue;
+          }
+          this.spec = tool;
+          this.switchTo(event.on === true);
+        } else if (event.type === "switch") this.switchTo(event.on === true);
+        else if (event.type === "result") {
+          const id = Number(event.id);
+          this.calls.get(id)?.(event);
+          this.calls.delete(id);
+        } else if (event.type === "deliver") void this.deliver(event);
+        else if (event.type === "notify") this.amp.logger.log(`[plannotator] ${String(event.text ?? "")}`);
+      }
+    } finally {
+      clearTimeout(readyTimer);
+      if (this.link === link) this.link = null;
+      for (const answer of this.calls.values()) answer(null);
+      this.calls.clear();
+    }
+    const code = await link.exited.catch(() => null);
+    if (!ready && code === INBOX_USAGE_EXIT) this.amp.logger.log("[plannotator] this plannotator has no Inbox connection for Amp: run plannotator update, then reload plugins");
+    this.retry(!ready && code === INBOX_USAGE_EXIT);
+  }
+
+  private retry(never: boolean): void {
+    if (this.disposed || never) return;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.start();
+    }, this.deps.retryMs ?? INBOX_RETRY_MS);
+    (this.timer as { unref?: () => void }).unref?.();
+  }
+
+  private switchTo(on: boolean): void {
+    this.on = on;
+    if (on && this.spec && !this.tool) this.tool = this.register(this.spec);
+    if (!on && this.tool) {
+      this.tool.unsubscribe();
+      this.tool = null;
+    }
+    if (on) for (const [thread, cwd] of this.threads) this.open(thread, cwd);
+  }
+
+  private open(thread: string, cwd: string | undefined): void {
+    this.send({ type: "open", session: thread, cwd });
+    if (this.busy.has(thread)) this.send({ type: "state", session: thread, busy: true });
+  }
+
+  private register(spec: InboxToolSpec): { unsubscribe(): void } {
+    return this.amp.registerTool({
+      name: spec.name,
+      description: spec.description,
+      inputSchema: spec.parameters as { type: "object" },
+      execute: async (input, ctx) => {
+        const thread = ctx.thread?.id;
+        if (!thread) throw new Error("No Amp thread.");
+        const cwd = this.threads.get(thread) ?? this.fallbackCwd();
+        this.remember(thread, cwd);
+        // A tool call runs inside a turn, even one that began before this plugin loaded; its agent.end clears it.
+        this.busy.add(thread);
+        this.open(thread, cwd);
+        const answer = await this.call({ type: "call", session: thread, cwd, input, wakes: true });
+        if (!answer) throw new Error("The Plannotator Inbox connection is not running.");
+        if (answer.is_error === true) throw new Error(String(answer.text ?? ""));
+        return String(answer.text ?? "");
+      },
+    });
+  }
+
+  private call(request: InboxEvent): Promise<InboxEvent | null> {
+    const id = ++this.ids;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.calls.delete(id);
+        resolve(null);
+      }, INBOX_CALL_TIMEOUT_MS);
+      this.calls.set(id, (event) => {
+        clearTimeout(timer);
+        resolve(event);
+      });
+      if (!this.send({ ...request, id })) this.calls.get(id)?.(null);
+    });
+  }
+
+  private turn(thread: string, busy: boolean, cwd?: string): void {
+    if (busy) this.remember(thread, cwd ?? this.threads.get(thread) ?? this.fallbackCwd());
+    if (busy) this.busy.add(thread);
+    else this.busy.delete(thread);
+    if (!this.on || !this.threads.has(thread)) return;
+    if (busy) this.open(thread, this.threads.get(thread));
+    else this.send({ type: "state", session: thread, busy });
+  }
+
+  /** Only a thread this process saw gets a reply, and only into that thread: the session id is its thread id. */
+  private async deliver(event: InboxEvent): Promise<void> {
+    const thread = String(event.session ?? "");
+    const id = String(event.id ?? "");
+    const key = `${thread}\n${id}`;
+    if (!this.delivered.has(key) && !this.threads.has(thread)) {
+      this.send({ type: "failed", session: thread, id, why: "this Amp has no such thread" });
+      return;
+    }
+    // One append per reply id: a second hand-out, even while the first append runs, gets the first one's answer.
+    let entered = this.delivered.get(key);
+    if (!entered) {
+      entered = Promise.resolve()
+        .then(() => this.amp.threads.get(thread as `T-${string}`).appendUserMessage({ type: "user-message", content: String(event.text ?? "") }))
+        .then(() => null, (error: unknown) => `Amp did not take it (${errorText(error)})`);
+      this.delivered.set(key, entered);
+      if (this.delivered.size > INBOX_DELIVERED_KEPT) this.delivered.delete(this.delivered.keys().next().value as string);
+    }
+    const why = await entered;
+    if (why !== null) {
+      if (this.delivered.get(key) === entered) this.delivered.delete(key);
+      this.send({ type: "failed", session: thread, id, why });
+      return;
+    }
+    this.send({ type: "delivered", session: thread, id });
+  }
+
+  private remember(thread: string, cwd: string): void {
+    this.threads.delete(thread);
+    this.threads.set(thread, cwd);
+    if (this.threads.size <= INBOX_THREADS_KEPT) return;
+    const oldest = this.threads.keys().next().value as string;
+    this.threads.delete(oldest);
+    this.busy.delete(oldest);
+    this.send({ type: "close", session: oldest });
+  }
+
+  private send(message: InboxEvent): boolean {
+    try {
+      return this.link?.write(`${JSON.stringify(message)}\n`) ?? false;
+    } catch {
+      return false;
+    }
+  }
+
+  private cwdOf(ctx: AmpEventContext | undefined): string | undefined {
+    const root = ctx?.system?.workspaceRoot;
+    if (!root) return undefined;
+    try {
+      return normalizeWorkspaceRoot(String(root)) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private fallbackCwd(): string {
+    return this.deps.cwd?.() ?? normalizeDirectory(process.env.PLANNOTATOR_CWD) ?? process.cwd();
+  }
+}
+
+function lastAssistantText(messages: readonly ThreadMessage[] | undefined): string {
+  for (const message of [...(messages ?? [])].reverse()) {
+    const text = message.role === "assistant" ? extractTextFromThreadMessage(message) : "";
+    if (text) return text;
+  }
+  return "";
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export async function spawnInboxConnection(command?: string[]): Promise<InboxLinkProcess | null> {
+  const plannotator = command ?? (await getPlannotatorRuntime()).command;
+  let proc: Bun.Subprocess<"pipe", "pipe", "ignore">;
+  try {
+    proc = Bun.spawn([...plannotator, ...INBOX_CONNECTION_ARGS], {
+      env: buildEnv({ PLANNOTATOR_ORIGIN: RUNTIME }),
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "ignore",
+      windowsHide: true,
+    });
+  } catch {
+    return null;
+  }
+  return {
+    write: (line) => {
+      proc.stdin.write(line);
+      proc.stdin.flush();
+      return true;
+    },
+    lines: streamLines(proc.stdout),
+    close: () => {
+      try {
+        proc.stdin.end();
+      } catch {
+        // Already closed.
+      }
+      // Closing its stdin ends it; one that does not end is stopped.
+      const stop = setTimeout(() => proc.kill(), 2_000);
+      (stop as { unref?: () => void }).unref?.();
+      void proc.exited.then(() => clearTimeout(stop));
+    },
+    exited: proc.exited,
+  };
+}
+
+export async function* streamLines(stream: ReadableStream<Uint8Array>): AsyncIterable<string> {
+  const decoder = new TextDecoder();
+  let buffered = "";
+  for await (const chunk of stream) {
+    buffered += decoder.decode(chunk, { stream: true });
+    let at = buffered.indexOf("\n");
+    while (at >= 0) {
+      yield buffered.slice(0, at);
+      buffered = buffered.slice(at + 1);
+      at = buffered.indexOf("\n");
+    }
+  }
+  if (buffered.trim()) yield buffered;
+}
+
+/** What /plannotator-inbox shows for the CLI's answer. */
+export function inboxOpenedMessage(result: RunResult): string {
+  const url = /https?:\/\/\S+/.exec(result.stdout)?.[0];
+  if (!result.error && result.status === 0 && url) {
+    // The CLI's stderr says why no browser opened (a remote session, a "none" browser).
+    return `Plannotator Inbox: ${url}${result.stderr.trim() ? `\n${result.stderr.trim()}` : ""}`;
+  }
+  const details = [result.error, result.stderr.trim(), result.stdout.trim()].filter(Boolean).join("\n").trim();
+  if (/unknown inbox option: --open|unknown command/i.test(details)) {
+    return "The plannotator CLI is older than /plannotator-inbox. Update it with `plannotator update`, or run `plannotator inbox` in a terminal.";
+  }
+  const missing = /\bENOENT\b|executable not found|command not found/i.test(details);
+  return `Could not open the Plannotator Inbox.${details ? `\n\n${details}` : ""}${missing ? `\n\nInstall the CLI first: ${INSTALL_URL}` : ""}`;
 }
 
 export function extractTextFromThreadMessage(message: ThreadMessage): string {
@@ -174,21 +561,41 @@ export function extractTextFromThreadMessage(message: ThreadMessage): string {
     .trim();
 }
 
-export function parseAnnotateDecision(raw: string): AnnotateDecision | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return { decision: "dismissed" };
-
+function parseReviewDecision(raw: string): ReviewDecision | null {
   try {
-    const parsed = JSON.parse(trimmed) as Partial<AnnotateDecision>;
+    const parsed = JSON.parse(raw) as Partial<ReviewDecision> | null;
     if (
       parsed &&
+      typeof parsed === "object" &&
       (parsed.decision === "approved" ||
         parsed.decision === "dismissed" ||
-        parsed.decision === "annotated")
+        parsed.decision === "annotated") &&
+      typeof parsed.message === "string"
+    ) {
+      return { decision: parsed.decision, message: parsed.message };
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
+function parseAnnotateDecision(raw: string): AnnotateDecision | null {
+  try {
+    const parsed = JSON.parse(raw) as Partial<AnnotateDecision> | null;
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      (parsed.decision === "approved" ||
+        parsed.decision === "dismissed" ||
+        parsed.decision === "annotated") &&
+      (parsed.feedback === undefined || typeof parsed.feedback === "string")
     ) {
       return {
         decision: parsed.decision,
-        feedback: typeof parsed.feedback === "string" ? parsed.feedback : undefined,
+        feedback: parsed.feedback,
+        ...(parsed.nothingToSend === true && { nothingToSend: true }),
       };
     }
   } catch {
@@ -205,9 +612,12 @@ export function formatAnnotationFeedback(
   // Approved-with-notes carries reviewer guidance in `feedback` (#1092); only
   // dismissed decisions and note-less approvals have nothing to surface.
   if (decision.decision !== "annotated" && decision.decision !== "approved") return null;
+  // A Done with nothing to send carries the zero-state sentence as feedback;
+  // there is nothing for the agent (#1701).
+  if (decision.decision === "annotated" && decision.nothingToSend === true) return null;
 
   const feedback = decision.feedback?.trim();
-  if (!feedback || isNoActionFeedback(feedback)) return null;
+  if (!feedback) return null;
 
   const config = loadPlannotatorConfig();
 
@@ -238,17 +648,6 @@ export function formatAnnotationFeedback(
   return resolveTemplate(template, { feedback });
 }
 
-export function isNoActionFeedback(output: string): boolean {
-  const normalized = output.trim().toLowerCase();
-  return (
-    normalized === "" ||
-    normalized === "review session closed without feedback." ||
-    normalized === "annotation session closed." ||
-    normalized === "approved." ||
-    normalized === "the user approved." ||
-    normalized.includes("has no feedback")
-  );
-}
 
 export function splitCommandArgs(input: string): string[] {
   const args: string[] = [];
@@ -344,13 +743,17 @@ async function getLatestAssistantText(ctx: CommandContext): Promise<string | nul
 async function handleReviewResult(ctx: CommandContext, result: RunResult): Promise<void> {
   if (await notifyFailure(ctx, result, "review")) return;
 
-  const output = result.stdout.trim();
-  if (isNoActionFeedback(output)) {
-    await ctx.ui.notify(output || "Review session closed without feedback.");
+  const decision = parseReviewDecision(result.stdout);
+  if (!decision) {
+    await notifyInvalidStructuredOutput(ctx, result, "review");
+    return;
+  }
+  if (decision.decision === "dismissed") {
+    await ctx.ui.notify(decision.message);
     return;
   }
 
-  await appendFeedback(ctx, output);
+  await appendFeedback(ctx, decision.message);
 }
 
 async function handleAnnotateResult(
@@ -361,7 +764,11 @@ async function handleAnnotateResult(
   if (await notifyFailure(ctx, result, "annotate")) return;
 
   const decision = parseAnnotateDecision(result.stdout);
-  if (decision?.decision === "approved") {
+  if (!decision) {
+    await notifyInvalidStructuredOutput(ctx, result, "annotate");
+    return;
+  }
+  if (decision.decision === "approved") {
     // Approve-with-Notes (#1092): surface the reviewer's notes instead of
     // silently dropping them. A note-less approval keeps the old behavior.
     const feedback = formatAnnotationFeedback(decision, options);
@@ -372,16 +779,14 @@ async function handleAnnotateResult(
     }
     return;
   }
-  if (decision?.decision === "dismissed") {
+  if (decision.decision === "dismissed") {
     await ctx.ui.notify("Annotation session closed.");
     return;
   }
 
-  const feedback = decision
-    ? formatAnnotationFeedback(decision, options)
-    : result.stdout.trim();
+  const feedback = formatAnnotationFeedback(decision, options);
 
-  if (!feedback || isNoActionFeedback(feedback)) {
+  if (!feedback) {
     await ctx.ui.notify("Annotation session closed without feedback.");
     return;
   }
@@ -420,6 +825,34 @@ async function notifyFailure(
   return true;
 }
 
+async function notifyInvalidStructuredOutput(
+  ctx: CommandContext,
+  result: RunResult,
+  mode: "review" | "annotate",
+): Promise<void> {
+  const stderr = result.stderr ? `\n\nCLI stderr:\n${result.stderr}` : "";
+  await ctx.ui.notify(
+    `Plannotator ${mode} returned invalid structured output. Update the Plannotator CLI and reload the Amp plugin: ${INSTALL_URL}\n\nNo decision was delivered to the thread. Captured output is included below so you can recover any feedback manually.\n\nCLI stdout:\n${result.stdout || "(empty stdout)"}${stderr}`,
+  );
+}
+
+/**
+ * Hand the CLI its input on stdin and close it. A CLI that exits before reading it closes the pipe, and Bun reports
+ * the EPIPE by a throw or by a rejected promise from write() or end(); an unhandled one would end Amp's plugin
+ * process. Every step is caught: the CLI's exit code and stderr decide the result. Inline, not shared code: this
+ * file is installed on its own (README).
+ */
+export function writeInputAndCloseQuietly(sink: { write(chunk: string): unknown; end(): unknown }, input: string): void {
+  for (const step of [() => sink.write(input), () => sink.end()]) {
+    try {
+      const result = step();
+      if (result instanceof Promise) result.catch(() => {});
+    } catch {
+      // The CLI already closed its input.
+    }
+  }
+}
+
 async function runPlannotator(
   amp: PluginAPI,
   ctx: CommandContext,
@@ -442,6 +875,7 @@ async function runPlannotator(
       stdin: options.stdin ? "pipe" : "ignore",
       stdout: "pipe",
       stderr: "pipe",
+      windowsHide: true,
     });
   } catch (error) {
     return {
@@ -452,10 +886,7 @@ async function runPlannotator(
     };
   }
 
-  if (options.stdin && proc.stdin) {
-    proc.stdin.write(options.stdin);
-    proc.stdin.end();
-  }
+  if (options.stdin && proc.stdin) writeInputAndCloseQuietly(proc.stdin, options.stdin);
 
   const exitState: ExitState = { done: false };
   const stdoutPromise = new Response(proc.stdout).text();
@@ -885,6 +1316,8 @@ function sleep(ms: number): Promise<void> {
 function detectPlannotatorVersion(command: string[]): string | null {
   try {
     const result = Bun.spawnSync([...command, "--version"], {
+      env: { ...process.env },
+      windowsHide: true,
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -940,6 +1373,9 @@ function loadPlannotatorConfig(): PromptConfig {
   }
 }
 
+/** What only Plannotator writes into its data directory (DATA_DIR_MARKERS in packages/shared/data-dir.ts). */
+export const DATA_DIR_MARKERS = ["history", "sessions", "drafts", "inbox", "claude-code-mod", "install-flags.json"] as const;
+
 export function getPlannotatorDataDir(): string {
   const home = homedir();
 
@@ -952,18 +1388,26 @@ export function getPlannotatorDataDir(): string {
     return resolve(value);
   }
 
-  // Legacy-first: an existing ~/.plannotator always wins so current
-  // installs never move. Only when it is absent AND XDG_DATA_HOME is
-  // explicitly set to an absolute path does the XDG location apply.
+  // Legacy-first: an existing ~/.plannotator wins so current installs never
+  // move, unless it is a stray folder (none of Plannotator's data) while the
+  // XDG folder holds the data (#2305). Only when it is absent AND
+  // XDG_DATA_HOME is explicitly set to an absolute path does the XDG
+  // location apply otherwise. A copy of packages/shared/data-dir.ts (this
+  // plugin is one file); tests/data-dir-mirrors.test.ts keeps them equal.
   const legacyDir = join(home, ".plannotator");
-  if (existsSync(legacyDir)) return legacyDir;
-
   const xdgDataHome = process.env.XDG_DATA_HOME?.trim();
-  if (xdgDataHome && isAbsolute(xdgDataHome)) {
-    return join(xdgDataHome, "plannotator");
+  const xdgDir = xdgDataHome && isAbsolute(xdgDataHome) ? join(xdgDataHome, "plannotator") : null;
+
+  if (existsSync(legacyDir)) {
+    if (xdgDir && existsSync(xdgDir) && holdsPlannotatorData(xdgDir) && !holdsPlannotatorData(legacyDir)) return xdgDir;
+    return legacyDir;
   }
 
-  return legacyDir;
+  return xdgDir ?? legacyDir;
+}
+
+function holdsPlannotatorData(dir: string): boolean {
+  return DATA_DIR_MARKERS.some((entry) => existsSync(join(dir, entry)));
 }
 
 function getConfiguredPrompt(

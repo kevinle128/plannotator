@@ -55,6 +55,43 @@ function readTombstoneGeneration(key: string): number | null {
   }
 }
 
+/**
+ * Generation recorded by the key's delete tombstone, or null when the key has
+ * never been deleted with a generation. Exposed for callers that store one
+ * logical draft under several keys (PR review drafts, see review-draft.ts) and
+ * must let one key's tombstone guard the others.
+ */
+export const DRAFT_GENERATION_HEADER = "Plannotator-Draft-Generation";
+
+export function missingDraftHeaders(draftGeneration: number | null): Record<string, string> {
+  return draftGeneration === null ? {} : { [DRAFT_GENERATION_HEADER]: String(draftGeneration) };
+}
+
+/**
+ * Which draft a session holds, on every GET /api/draft answer: `<target>/<patch>`. A page keeps an unsaved draft in the
+ * browser under the target and sends it back as `?key=` with a save or a delete, so a page left open on an address
+ * another review now owns never writes into that one (`draftKeyRefusal`, 409).
+ */
+export const DRAFT_KEY_HEADER = "Plannotator-Draft-Key";
+
+export interface DraftIdentity {
+  patchKey: string;
+  targetKey?: string | null;
+}
+
+const draftTarget = (keys: DraftIdentity) => keys.targetKey ?? keys.patchKey;
+
+export const draftKeyOf = (keys: DraftIdentity) => `${draftTarget(keys)}/${keys.patchKey}`;
+
+export function draftKeyRefusal(url: URL, keys: DraftIdentity): { code: string; error: string } | null {
+  const key = url.searchParams.get("key");
+  return key === null || key === draftTarget(keys) ? null : { code: "draft_target_changed", error: "This address holds another review's draft now" };
+}
+
+export function getDraftTombstoneGeneration(key: string): number | null {
+  return readTombstoneGeneration(key);
+}
+
 function readStoredDraftGeneration(key: string): number | null {
   const filePath = draftPath(key);
   try {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import { buildProseFeedback, exportReviewFeedback } from "./exportFeedback";
+import { buildProseFeedback, commitShaFromMode, exportReviewFeedback } from "./exportFeedback";
 import { AnnotationType, type Annotation, type CodeAnnotation, type CommentAnnotation } from "@plannotator/ui/types";
 import type { PRMetadata } from "@plannotator/shared/pr-types";
 
@@ -13,6 +13,32 @@ const ann = (overrides: Partial<CodeAnnotation> = {}): CodeAnnotation => ({
   text: "This looks wrong",
   createdAt: Date.now(),
   ...overrides,
+});
+
+// #2588: an outside tool's context notes are for the reviewer to read, not
+// feedback: the agent never gets its own notes back mixed in with the
+// reviewer's comments, whoever calls the export.
+describe("exportReviewFeedback leaves out context notes", () => {
+  it("exports only the reviewer's comments, and nothing when only notes are left", () => {
+    const note = ann({ id: "n1", source: "why", role: "context", text: "Retries moved here." });
+    const fileNote = ann({ id: "n2", source: "why", role: "context", scope: "file", lineStart: 0, lineEnd: 0, text: "Split from b.ts." });
+    const mine = ann({ id: "mine", text: "Cap the retries." });
+    const output = exportReviewFeedback([note, fileNote, mine]);
+    expect(output).toContain("Cap the retries.");
+    expect(output).not.toContain("Retries moved here.");
+    expect(output).not.toContain("Split from b.ts.");
+    expect(exportReviewFeedback([note, fileNote])).toBe(exportReviewFeedback([]));
+  });
+});
+
+const targetWithoutInlineAnchor = (filePath: string, line: number) => ({
+  treePath: 'checkout:0/existing:0',
+  entry: 'checkout()',
+  label: 'existing()',
+  filePath,
+  lineStart: line,
+  lineEnd: line,
+  side: 'new' as const,
 });
 
 const prMeta: PRMetadata = {
@@ -31,6 +57,91 @@ const prMeta: PRMetadata = {
 };
 
 describe("exportReviewFeedback", () => {
+  it("keeps every Shift-clicked Call Flow target in one native annotation", () => {
+    const result = exportReviewFeedback([ann({
+      callFlowTargets: [{
+        treePath: 'checkout:0/save:0',
+        entry: 'checkout()',
+        label: 'saveOrder()',
+        filePath: 'src/order.ts',
+        lineStart: 10,
+        lineEnd: 10,
+        side: 'new',
+      }, {
+        treePath: 'checkout:0/publish:1',
+        entry: 'checkout()',
+        label: 'publishReceipt()',
+        filePath: 'src/events.ts',
+        lineStart: 22,
+        lineEnd: 24,
+        side: 'new',
+      }],
+    })]);
+
+    expect(result).toContain('`checkout()` → `saveOrder()` — `src/order.ts:L10`');
+    expect(result).toContain('`checkout()` → `publishReceipt()` — `src/events.ts:L22-L24`');
+    expect(result.match(/This looks wrong/g)).toHaveLength(1);
+  });
+
+  it("exports file-scoped out-of-hunk Call Flow feedback without inventing an inline line", () => {
+    const result = exportReviewFeedback([ann({
+      scope: 'file',
+      lineStart: 1,
+      lineEnd: 1,
+      callFlowTargets: [targetWithoutInlineAnchor('src/index.ts', 200)],
+    })]);
+
+    expect(result).toContain('### File Comment');
+    expect(result).toContain('`src/index.ts:L200`');
+    expect(result).not.toContain('### Line 1');
+  });
+
+  it("exports file-scoped reasoning after the text and before Call Flow targets", () => {
+    const result = exportReviewFeedback([ann({
+      scope: "file",
+      reasoning: "The caller depends on this behavior.",
+      callFlowTargets: [targetWithoutInlineAnchor("src/index.ts", 200)],
+    })]);
+
+    expect(result).toContain("This looks wrong\n\n**Reasoning:** The caller depends on this behavior.\n\n\n**Selected call-flow steps:**");
+  });
+
+  it("exports a source-less structural Call Flow step as general feedback", () => {
+    const result = exportReviewFeedback([ann({
+      scope: 'general',
+      filePath: '',
+      lineStart: 0,
+      lineEnd: 0,
+      callFlowTargets: [{
+        treePath: 'checkout:0/branch:0',
+        entry: 'checkout()',
+        label: 'if (authorized)',
+        side: 'new',
+      }],
+    })]);
+
+    expect(result).toContain('## Global comments');
+    expect(result).toContain('`checkout()` → `if (authorized)` — `inferred step`');
+  });
+
+  it("exports exact raw CallDiff lines as review-scoped feedback", () => {
+    const result = exportReviewFeedback([ann({
+      scope: 'general',
+      filePath: '',
+      lineStart: 0,
+      lineEnd: 0,
+      callFlowTargets: [{
+        treePath: 'raw:11',
+        entry: 'Raw CallDiff output',
+        label: '- existingCall()',
+        rawLine: 12,
+        side: 'old',
+      }],
+    })]);
+
+    expect(result).toContain('`Raw CallDiff output` → `- existingCall()` — `raw CallDiff line 12`');
+  });
+
   it("local mode: uses generic header, no PR content", () => {
     const result = exportReviewFeedback([ann()]);
     expect(result).toStartWith("# Code Review Feedback\n\n");
@@ -249,6 +360,16 @@ describe("exportReviewFeedback", () => {
     expect(highlighted).toBeGreaterThan(note);
   });
 
+  it("fences quoted code with more backticks than any run in it, so a ``` line in the code cannot end the quote", () => {
+    const result = exportReviewFeedback([
+      ann({ text: "Fix the example", selectedText: "Example:\n```\nnpm i\n```", originalCode: "a ```` b", suggestedCode: "no ticks" }),
+    ]);
+    expect(result).toContain("**Highlighted text:**\n````\nExample:\n```\nnpm i\n```\n````\n");
+    expect(result).toContain("**Replaces:**\n`````\na ```` b\n`````\n");
+    // Code without a backtick run keeps the three-backtick fence, byte for byte.
+    expect(result).toContain("**Suggested code:**\n```\nno ticks\n```\n");
+  });
+
   it("omits the Highlighted text block when there is no selectedText", () => {
     const result = exportReviewFeedback([ann()]);
     expect(result).not.toContain("**Highlighted text:**");
@@ -377,11 +498,11 @@ describe("exportReviewFeedback", () => {
     expect(result).not.toContain("Review scope: full-stack");
   });
 
-  it("general comments render under a General section, not a file/line group", () => {
+  it("general comments render under a Global comments section, not a file/line group", () => {
     const result = exportReviewFeedback([
       ann({ id: "g", scope: "general", filePath: "", lineStart: 0, lineEnd: 0, text: "the overall approach is off" }),
     ]);
-    expect(result).toContain("## General");
+    expect(result).toContain("## Global comments");
     expect(result).toContain("the overall approach is off");
     // No bogus line heading for a review-level comment.
     expect(result).not.toContain("Line 0");
@@ -393,8 +514,10 @@ describe("exportReviewFeedback", () => {
       ann({ id: "g", scope: "general", filePath: "", lineStart: 0, lineEnd: 0, text: "review-wide note" }),
     ]);
     expect(result).toContain("line issue");
-    expect(result).toContain("## General");
+    expect(result).toContain("## Global comments");
     expect(result).toContain("review-wide note");
+    // Global comments come before the per-file sections.
+    expect(result.indexOf("## Global comments")).toBeLessThan(result.indexOf("line issue"));
   });
 
   it("labels the header with short sha + subject for a commit diff", () => {
@@ -406,6 +529,22 @@ describe("exportReviewFeedback", () => {
     expect(result).toContain("**Diff:** Commit `0123456` — fix: broken widget (diff vs its parent)");
     // Anchor matches the header — no mismatch note.
     expect(result).not.toContain("anchored");
+  });
+
+  it("labels a jj revision by its short change id; git keeps the 7-char sha", () => {
+    const id = "0123456789abcdef0123456789abcdef01234567";
+    const jj = exportReviewFeedback([ann({ commitSha: id })], undefined, {
+      mode: `jj-commit:${id}`,
+      commitSubject: "trim fields",
+      commitShortId: "kmqzsnwp",
+    });
+    expect(jj).toContain("**Diff:** Commit `kmqzsnwp` — trim fields");
+    // The same short id on a git commit is ignored: git labels stay unchanged.
+    const git = exportReviewFeedback([ann({ commitSha: id })], undefined, {
+      mode: `commit:${id}`,
+      commitShortId: "kmqzsnwp",
+    });
+    expect(git).toContain("**Diff:** Commit `0123456`");
   });
 
   it("labels commit-anchored annotations exported under a different diff", () => {
@@ -432,6 +571,24 @@ describe("exportReviewFeedback", () => {
       { mode: `commit:${sha}` },
     );
     expect(result).not.toContain("anchored");
+  });
+
+  it("keeps a range's annotations apart from its newest commit's own diff", () => {
+    const oldest = "0123456789abcdef0123456789abcdef01234567";
+    const newest = "89abcdef0123456789abcdef0123456789abcdef";
+    const rangeMode = `commits:${oldest}..${newest}`;
+    const anchor = commitShaFromMode(rangeMode)!;
+    // Sent from the range it was made on: no note, and the header names both ends.
+    const same = exportReviewFeedback([ann({ commitSha: anchor })], undefined, { mode: rangeMode });
+    expect(same).not.toContain("anchored");
+    expect(same).toContain("`0123456..89abcde`");
+    // Sent from the newest commit alone: its lines belong to another diff.
+    const single = exportReviewFeedback([ann({ commitSha: anchor })], undefined, { mode: `commit:${newest}` });
+    expect(single).toContain("anchored");
+    expect(single).toContain("`0123456..89abcde`");
+    // And a single commit's note is not taken as the range's.
+    const back = exportReviewFeedback([ann({ commitSha: newest })], undefined, { mode: rangeMode });
+    expect(back).toContain("anchored");
   });
 
   it("renders readable GitButler targets and preserves annotation provenance", () => {
@@ -494,6 +651,19 @@ describe("buildProseFeedback — artifact annotations", () => {
     expect(output).toContain("https://github.com/acme/widgets/pull/42#issuecomment-9");
   });
 
+  it("says where on the frame a video comment points, to an agent and on GitHub alike", () => {
+    const annotation: CommentAnnotation = {
+      id: "artifact-note",
+      commentId: "issuecomment-9",
+      commentAuthor: "alice",
+      commentBody: "",
+      text: "This button moves.",
+      createdAt: 1,
+      artifact: { ...artifact, anchor: { ...artifact.anchor, mark: { shape: "pin", x: 0.25, y: 0.4 } } },
+    };
+    expect(buildProseFeedback([], [annotation], undefined)).toContain("Demo recording — Video at 1:23, pinned 25% from the left, 40% from the top\n");
+  });
+
   it("keeps description artifact feedback separate from PR-description text anchors", () => {
     const annotation: Annotation = {
       id: "image-note",
@@ -517,5 +687,36 @@ describe("buildProseFeedback — artifact annotations", () => {
     expect(output).toContain("Hero image — Pin at 25%, 40%");
     expect(output).toContain("Regarding an artifact in the PR description.");
     expect(output).toContain("Crop this more tightly.");
+  });
+});
+
+describe("comments made in a Markdown preview", () => {
+  it("export under their file with the quoted text and where it was in the rendered diff", () => {
+    const output = exportReviewFeedback([
+      ann({
+        id: "md-1",
+        scope: "file",
+        filePath: "docs/guide.md",
+        lineStart: 1,
+        lineEnd: 1,
+        text: "Link the installer page.",
+        markdownPreview: { originalText: "new installer\nfrom the website", view: "diff", diffContext: "removed" },
+      }),
+    ]);
+    expect(output).toContain("## docs/guide.md");
+    expect(output).toContain("> new installer\n> from the website");
+    expect(output).toContain("in removed text");
+    expect(output).toContain("Link the installer page.");
+    // Not presented as an ordinary file comment or a line comment.
+    expect(output).not.toContain("File Comment");
+    expect(output).not.toContain("Line 1");
+  });
+
+  it("say nothing about the section when it was unchanged or made in the whole file", () => {
+    const output = exportReviewFeedback([
+      ann({ id: "md-2", scope: "file", filePath: "docs/guide.md", text: "Fine.", markdownPreview: { originalText: "stays", view: "whole" } }),
+    ]);
+    expect(output).toContain("> stays");
+    expect(output).not.toContain("_(in ");
   });
 });

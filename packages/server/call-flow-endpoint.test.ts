@@ -6,9 +6,10 @@ import { join } from 'node:path';
 import { startReviewServer as startBunReviewServer } from './review';
 import { startReviewServer as startPiReviewServer } from '../../apps/pi-extension/server';
 
-// The server imports above freeze shared/config.ts's CONFIG_PATH before any
-// per-test PLANNOTATOR_DATA_DIR override can take effect. Snapshot that exact
-// file so settings POSTs cannot leak into the developer's real configuration.
+// Config reads resolve the data dir lazily, so per-test PLANNOTATOR_DATA_DIR
+// sandboxes genuinely isolate settings POSTs. Snapshot the real config anyway
+// as a safety net: a regression back to a process-frozen config path must not
+// corrupt the developer's real configuration.
 const { getPlannotatorDataDir } = await import('@plannotator/shared/data-dir');
 const realConfigPath = join(getPlannotatorDataDir(), 'config.json');
 let realConfigSnapshot: Buffer | null = null;
@@ -101,7 +102,7 @@ describe('Call flow endpoint capability guards', () => {
         const response = await fetch(`${server.url}/api/review-analysis`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ semanticDiff: false, callFlow: false }),
+          body: JSON.stringify({ callFlow: false }),
         });
         const settings = await response.json() as {
           callFlow?: {
@@ -120,6 +121,12 @@ describe('Call flow endpoint capability guards', () => {
             installSizeBytes: 6 * 1024 * 1024,
           },
         });
+
+        // The panel shows this line; it names where the switch is now, the same in both runtimes.
+        const { snapshotId } = await fetch(`${server.url}/api/diff`).then((r) => r.json()) as { snapshotId: string };
+        const direct = await fetch(`${server.url}/api/call-flow?snapshot=${encodeURIComponent(snapshotId)}`)
+          .then((r) => r.json()) as { status: string; message?: string };
+        expect(direct).toMatchObject({ status: 'disabled', message: 'Call flow is disabled in Settings → Reviews.' });
       } finally {
         server.stop();
       }
@@ -130,7 +137,7 @@ describe('Call flow endpoint capability guards', () => {
       if (runtime === 'Pi') process.env.PLANNOTATOR_PORT = String(await reservePort());
       const server = await startServer({
         rawPatch: '',
-        gitRef: 'All files',
+        gitRef: 'Every file',
         diffType: 'all',
         origin: runtime === 'Pi' ? 'pi' : 'claude-code',
         htmlContent: '<!doctype html><html><body>review</body></html>',
@@ -143,7 +150,7 @@ describe('Call flow endpoint capability guards', () => {
         const disabled = await fetch(`${server.url}/api/review-analysis`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ semanticDiff: false, callFlow: false }),
+          body: JSON.stringify({ callFlow: false }),
         }).then((response) => response.json()) as {
           callFlow?: { state: string; reason?: string; consentPlan?: unknown };
         };
@@ -153,7 +160,7 @@ describe('Call flow endpoint capability guards', () => {
         const settings = await fetch(`${server.url}/api/review-analysis`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ semanticDiff: false, callFlow: true }),
+          body: JSON.stringify({ callFlow: true }),
         }).then((response) => response.json()) as { callFlow?: { state: string } };
         expect(settings.callFlow?.state).toBe('unsupported');
 
@@ -197,13 +204,13 @@ describe('Call flow endpoint capability guards', () => {
         const older = fetch(`${server.url}/api/review-analysis`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ semanticDiff: false, callFlow: true }),
+          body: JSON.stringify({ callFlow: true }),
         });
         await waitForFile(startedPath);
         const current = await fetch(`${server.url}/api/review-analysis`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ semanticDiff: false, callFlow: false }),
+          body: JSON.stringify({ callFlow: false }),
         }).then((response) => response.json()) as { callFlow?: { state: string } };
         expect(current.callFlow?.state).toBe('disabled');
 
@@ -246,7 +253,7 @@ describe('Call flow endpoint capability guards', () => {
         const mutation = fetch(`${server.url}/api/review-analysis`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ semanticDiff: false, callFlow: true }),
+          body: JSON.stringify({ callFlow: true }),
         });
         await waitForFile(startedPath);
         const refresh = fetch(`${server.url}/api/review-analysis`);
@@ -266,6 +273,11 @@ describe('Call flow endpoint capability guards', () => {
 
     test.skipIf(process.platform === 'win32')(`${runtime} stale read-only advert refresh yields to a newer settings mutation`, async () => {
       const dataDir = makeDataDir();
+      // The read-only GET only probes the node runtime while Call flow is
+      // enabled, so enable it in this test's own sandbox. (Before config
+      // reads became lazy this worked by accident: earlier tests' settings
+      // POSTs leaked callFlow=true through the process-frozen config path.)
+      writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ reviewAnalysis: { callFlow: true } }), 'utf8');
       const binDir = mkdtempSync(join(tmpdir(), 'plannotator-call-flow-stale-read-node-'));
       tempDirs.push(binDir);
       const startedPath = join(binDir, 'started');
@@ -297,7 +309,7 @@ describe('Call flow endpoint capability guards', () => {
         const mutation = fetch(`${server.url}/api/review-analysis`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ semanticDiff: false, callFlow: true }),
+          body: JSON.stringify({ callFlow: true }),
         });
         // Let the server accept the mutation and advance its epoch while the
         // older GET remains blocked in the shared runtime probe.

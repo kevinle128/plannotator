@@ -6,6 +6,8 @@
  * launch a browser session, wait, and receive a structured JSON result.
  */
 
+import { likelyAppHtmlEncoding, prewarmAppHtml } from "@plannotator/shared/app-html";
+import { openPackedApp, packedAppResponse } from "@plannotator/shared/packed-app";
 import type { Origin } from "@plannotator/shared/agents";
 import {
   createFactsResult,
@@ -16,23 +18,39 @@ import {
   type GoalSetupResult,
 } from "@plannotator/shared/goal-setup";
 import { isRemoteSession, getServerHostname, startBunServerOnAvailablePort, buildAdvertisedUrl } from "./remote";
+import { createRequestHostGuard } from "./request-host-guard";
+import { withPlannotatorServerHeader } from "./plannotator-server-marker";
+import { refuseCrossOriginWrite } from "./request-origin-guard";
 import { getRepoInfo } from "./repo";
 import {
+  handleCustomThemesScript,
+  customThemesPage,
   handleFavicon,
   handleImage,
   handleServerReady,
   handleUpload,
 } from "./shared-handlers";
-import { detectGitUser, getServerConfig, saveConfig } from "./config";
+import { detectGitUser, getServerConfig, parseDisplayOptionsConfig, saveConfig, saveFirstRunSeen } from "./config";
+import { agentToolHostForServer } from "./ai-runtime";
 import { isWSL } from "./browser";
+import { takePresentation } from "@plannotator/shared/presenter";
+import type { ServerReadyOptions } from "./shared-handlers";
 
-export { handleServerReady as handleGoalSetupServerReady } from "./shared-handlers";
+/** handleServerReady for goal setup: an external presenter is told `kind: "goal-setup"`. */
+export function handleGoalSetupServerReady(
+  url: string,
+  isRemote: boolean,
+  port: number,
+  options: ServerReadyOptions = {},
+): Promise<void> {
+  return handleServerReady(url, isRemote, port, { ...options, kind: "goal-setup" });
+}
 
 export interface GoalSetupServerOptions {
   bundle: GoalSetupBundle;
   htmlContent: string;
   origin?: Origin;
-  onReady?: (url: string, isRemote: boolean, port: number) => void;
+  onReady?: (url: string, isRemote: boolean, port: number) => void | Promise<void>;
 }
 
 export interface GoalSetupServerResult {
@@ -43,7 +61,8 @@ export interface GoalSetupServerResult {
     result?: GoalSetupResult;
     exit?: boolean;
   }>;
-  stop: () => void;
+  /** Stop the server; resolves once an external presentation is dismissed. */
+  stop: () => Promise<void>;
 }
 
 function coerceAnswers(body: unknown): GoalSetupQuestionAnswer[] {
@@ -77,6 +96,7 @@ export async function startGoalSetupServer(
 ): Promise<GoalSetupServerResult> {
   const { bundle, htmlContent, origin = "claude-code", onReady } = options;
   const isRemote = isRemoteSession();
+  const app = openPackedApp(htmlContent, { page: (html) => customThemesPage(html) });
   const wslFlag = await isWSL();
   const repoInfo = await getRepoInfo();
   const gitUser = detectGitUser();
@@ -99,14 +119,22 @@ export async function startGoalSetupServer(
     resolveDecision(result);
   };
 
+  const requestHostGuard = createRequestHostGuard();
   const server = await startBunServerOnAvailablePort((port) =>
-    Bun.serve({
+    Bun.serve(withPlannotatorServerHeader({
         hostname: getServerHostname(),
         port,
         // Bun's default 10s idleTimeout kills long-running requests.
         idleTimeout: 0,
 
         async fetch(req) {
+          // Host allowlist first, before any route (request-host-guard.ts).
+          const hostRefusal = requestHostGuard.check(req);
+          if (hostRefusal) return hostRefusal;
+          // Then no write from another site, before any route (request-origin-guard.ts).
+          const originRefusal = refuseCrossOriginWrite(req);
+          if (originRefusal) return originRefusal;
+
           const url = new URL(req.url);
 
           if (
@@ -122,7 +150,7 @@ export async function startGoalSetupServer(
               repoInfo,
               projectRoot: process.cwd(),
               isWSL: wslFlag,
-              serverConfig: getServerConfig(gitUser),
+              serverConfig: getServerConfig(gitUser, agentToolHostForServer()),
               sharingEnabled: false,
             });
           }
@@ -132,9 +160,12 @@ export async function startGoalSetupServer(
               const body = (await req.json()) as {
                 displayName?: string;
                 diffOptions?: Record<string, unknown>;
+                displayOptions?: unknown;
                 theme?: Record<string, unknown>;
+               
                 conventionalComments?: boolean;
                 conventionalLabels?: unknown[] | null;
+                quickLabels?: unknown[] | null;
               };
               const toSave: Record<string, unknown> = {};
               if (body.displayName !== undefined) {
@@ -142,6 +173,13 @@ export async function startGoalSetupServer(
               }
               if (body.diffOptions !== undefined) {
                 toSave.diffOptions = body.diffOptions;
+              }
+              if (body.displayOptions !== undefined) {
+                const displayOptions = parseDisplayOptionsConfig(body.displayOptions);
+                if (!displayOptions) {
+                  return Response.json({ error: "Invalid displayOptions" }, { status: 400 });
+                }
+                toSave.displayOptions = displayOptions;
               }
               if (body.theme !== undefined) {
                 toSave.theme = body.theme;
@@ -152,9 +190,14 @@ export async function startGoalSetupServer(
               if (body.conventionalLabels !== undefined) {
                 toSave.conventionalLabels = body.conventionalLabels;
               }
-              if (Object.keys(toSave).length > 0) {
-                saveConfig(toSave as Parameters<typeof saveConfig>[0]);
+              if (body.quickLabels !== undefined) {
+                toSave.quickLabels = body.quickLabels;
               }
+              if (Object.keys(toSave).length > 0 && !saveConfig(toSave as Parameters<typeof saveConfig>[0])) {
+                return Response.json({ error: "config.json could not be saved; nothing changed. A config.json that is not valid JSON is never written over: fix or remove it." }, { status: 500 });
+              }
+              // The one-time dialogs seen (#1052), after the settings: a failure only warns, never fails the request.
+              saveFirstRunSeen((body as { firstRunSeen?: unknown }).firstRunSeen);
               return Response.json({ ok: true });
             } catch {
               return Response.json({ error: "Invalid request" }, { status: 400 });
@@ -190,11 +233,10 @@ export async function startGoalSetupServer(
             return Response.json({ ok: true });
           }
 
-          if (url.pathname === "/favicon.png") return handleFavicon();
+          if (url.pathname === "/favicon.png" || url.pathname === "/favicon.ico") return handleFavicon(url.pathname);
+          if (url.pathname === "/plannotator-themes.js" && req.method === "GET") return handleCustomThemesScript(url.searchParams);
 
-          return new Response(htmlContent, {
-            headers: { "Content-Type": "text/html" },
-          });
+          return packedAppResponse(app, req, url.pathname, isRemote);
         },
 
         error(err) {
@@ -204,18 +246,43 @@ export async function startGoalSetupServer(
             { status: 500, headers: { "Content-Type": "text/plain" } }
           );
         },
-    }),
+    })),
   );
 
   const port = server.port!;
   const serverUrl = buildAdvertisedUrl(port);
-  onReady?.(serverUrl, isRemote, port);
+  // Remote sessions serve the app page compressed (#1617); start the likely
+  // encoding (gzip over plain http) now so the first load does not wait.
+  if (isRemote) prewarmAppHtml(app.page(), likelyAppHtmlEncoding(false));
+
+  let stopPromise: Promise<void> | undefined;
+  const stop = (): Promise<void> => {
+    if (stopPromise) return stopPromise;
+    // Taken synchronously, before the port is released: a later server on the
+    // same URL must not have its presentation dismissed by this stop.
+    const presentation = takePresentation(serverUrl);
+    server.stop();
+    stopPromise = presentation ? presentation.dismiss().then(() => {}) : Promise.resolve();
+    return stopPromise;
+  };
+
+  // Awaited so an external presenter has shown the page (or fallen back to
+  // the browser) before the caller goes on; a ready handler that rejects
+  // stops the server rather than leaving it listening.
+  if (onReady) {
+    try {
+      await onReady(serverUrl, isRemote, port);
+    } catch (error) {
+      await stop();
+      throw error;
+    }
+  }
 
   return {
     port,
     url: serverUrl,
     isRemote,
     waitForDecision: () => decisionPromise,
-    stop: () => server.stop(),
+    stop,
   };
 }

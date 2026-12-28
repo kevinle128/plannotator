@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   formatInteractiveNoArgClarification,
   formatSubcommandHelp,
@@ -11,6 +13,7 @@ import {
   isUninstallConfirmationAccepted,
   isVersionInvocation,
   parseStrictAnnotateOptions,
+  parseTitleOption,
   parseUninstallOptions,
 } from "./cli";
 
@@ -28,7 +31,9 @@ describe("CLI top-level help", () => {
     expect(output).toContain("plannotator --help");
     expect(output).toContain("plannotator --version, -v");
     expect(output).toContain("plannotator [--browser <name>]");
-    expect(output).toContain("plannotator review [--git | --gitbutler] [PR_URL]");
+    // Deliberate literal: the review usage line is API surface for agents
+    // probing --help (and for the knowledge-skill freshness guard).
+    expect(output).toContain("plannotator review [--git | --gitbutler] [--base <ref>] [--diff-type <type>] [--patch-file <path | ->] [--title <text>] [--tailscale | --cloudflare-access] [--gate] [DIRECTORY | PR_URL]");
     expect(output).toContain("plannotator annotate <file.md | file.txt | file.html | https://... | folder/>");
     expect(output).toContain("[--markdown] [--no-jina]");
     expect(output).toContain("plannotator annotate-last [--stdin]");
@@ -85,6 +90,7 @@ describe("CLI subcommand help", () => {
       "copilot-last",
       "setup-goal",
       "archive",
+      "guide",
       "sessions",
       "uninstall",
       "improve-context",
@@ -105,6 +111,10 @@ describe("CLI subcommand help", () => {
       "plannotator review [--git | --gitbutler]",
     );
     expect(formatSubcommandHelp("review")).toContain("--gitbutler");
+    // Deliberate literals: the open-state flag tokens are API surface.
+    expect(formatSubcommandHelp("review")).toContain("--base <ref>");
+    expect(formatSubcommandHelp("review")).toContain("--diff-type <type>");
+    expect(formatSubcommandHelp("review")).toContain("--patch-file <path | ->");
     expect(formatSubcommandHelp("review")).toContain("PR_URL");
     expect(formatSubcommandHelp("annotate")).toContain("--no-jina");
     expect(formatSubcommandHelp("annotate")).toContain("--require-approval");
@@ -291,6 +301,58 @@ describe("strict annotate CLI options", () => {
   });
 });
 
+describe("--title (#2289)", () => {
+  test("takes the title out of the arguments, wherever it sits", () => {
+    expect(parseTitleOption(["annotate", "docs/", "--title", "add-refund-flow review", "--gate"])).toEqual({
+      title: "add-refund-flow review",
+      remainingArgs: ["annotate", "docs/", "--gate"],
+    });
+    expect(parseTitleOption(["review", "--title", "PR 12", "https://github.com/acme/payments/pull/12"])).toEqual({
+      title: "PR 12",
+      remainingArgs: ["review", "https://github.com/acme/payments/pull/12"],
+    });
+    expect(parseTitleOption(["last", "--title", "Last answer"]).title).toBe("Last answer");
+    expect(parseTitleOption(["annotate-last", "--stdin", "--title", "Notes"]).title).toBe("Notes");
+  });
+
+  test("without --title nothing changes", () => {
+    const args = ["annotate", "plan.md", "--gate", "--json"];
+    expect(parseTitleOption(args)).toEqual({ remainingArgs: args });
+    expect(parseTitleOption(["sessions"])).toEqual({ remainingArgs: ["sessions"] });
+  });
+
+  test("collapses whitespace, trims, and never cuts a long title", () => {
+    expect(parseTitleOption(["annotate", "a.md", "--title", "  add-refund-flow\n  review\t"]).title).toBe("add-refund-flow review");
+    const long = "x".repeat(400);
+    expect(parseTitleOption(["annotate", "a.md", "--title", long]).title).toBe(long);
+  });
+
+  test("a blank title is the same as none", () => {
+    expect(parseTitleOption(["annotate", "a.md", "--title", ""])).toEqual({ remainingArgs: ["annotate", "a.md"] });
+    expect(parseTitleOption(["annotate", "a.md", "--title", "   "])).toEqual({ remainingArgs: ["annotate", "a.md"] });
+  });
+
+  test("a missing value is refused, not filled with the next flag or path", () => {
+    expect(() => parseTitleOption(["annotate", "a.md", "--title"])).toThrow("Missing value for --title");
+    expect(() => parseTitleOption(["annotate", "a.md", "--title", "--gate"])).toThrow("Missing value for --title");
+  });
+
+  test("a second --title is refused", () => {
+    expect(() => parseTitleOption(["annotate", "a.md", "--title", "one", "--title", "two"])).toThrow(
+      "--title may only be specified once",
+    );
+  });
+
+  test("only the commands that open a page take it", () => {
+    for (const command of ["sessions", "archive", "copilot-last", "opencode-review"]) {
+      expect(() => parseTitleOption([command, "--title", "x"])).toThrow(
+        "--title is only supported with: plannotator review, annotate, annotate-last (last)",
+      );
+    }
+    expect(() => parseTitleOption(["--title", "x"])).toThrow("--title is only supported with");
+  });
+});
+
 describe("CLI --version", () => {
   test("recognizes --version and -v", () => {
     expect(isVersionInvocation(["--version"])).toBe(true);
@@ -324,4 +386,138 @@ describe("interactive no-arg invocation", () => {
     expect(output).toContain("plannotator uninstall");
     expect(output).toContain("Run 'plannotator --help' for top-level usage.");
   });
+});
+
+describe("guide subcommand through the entrypoint", () => {
+  // Guards the argv hand-off in apps/hook/server/index.ts: the entrypoint
+  // strips the annotate gate flags (`--json` among them) from the whole argv
+  // before dispatching, and `plannotator guide share --json` must still print
+  // the JSON record the guide CLI owns rather than the bare URL.
+  //
+  // The entrypoint imports the built app HTML (`../dist/*.html`) at module
+  // load, so it will not even start without those files, and the CI test job
+  // does not run `bun run build:hook`. The guide subcommand never serves them,
+  // so the test stands in placeholders for whichever one is missing and removes
+  // exactly those again afterwards; a real build is left alone.
+  test("guide share --json prints the JSON record, wherever --json sits", async () => {
+    const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { FIXTURE_V1_PR } = await import("@plannotator/shared/guide-format-fixtures");
+    const { removeStubbedHtml, stubHookDistHtml } = await import("../../../tests/helpers/hook-dist-stub");
+    const workDir = mkdtempSync(join(tmpdir(), "plannotator-guide-entry-"));
+    const stubbed = stubHookDistHtml();
+    const host = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(req) {
+        const u = new URL(req.url);
+        if (u.pathname === "/api/g" && req.method === "POST") {
+          return Response.json({ id: "HostId0123456789abcdef", url: `${u.origin}/g/HostId0123456789abcdef`, deleteToken: "host-del-tok" }, { status: 201 });
+        }
+        return new Response("nope", { status: 404 });
+      },
+    });
+    try {
+      writeFileSync(join(workDir, "snap.json"), JSON.stringify(FIXTURE_V1_PR));
+      const entry = resolve(import.meta.dir, "index.ts");
+      const env = { ...process.env, PLANNOTATOR_DATA_DIR: join(workDir, "data"), PLANNOTATOR_GUIDE_SHARE_URL: `http://127.0.0.1:${host.port}` };
+      delete env.PLANNOTATOR_SHARE;
+      for (const argv of [
+        ["guide", "share", "--snapshot", "snap.json", "--json"],
+        ["guide", "share", "--json", "--snapshot", "snap.json"],
+      ]) {
+        const proc = Bun.spawn(["bun", "run", entry, ...argv], { cwd: workDir, env, stdout: "pipe", stderr: "pipe" });
+        const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+        expect(code, stderr).toBe(0);
+        const record = JSON.parse(stdout) as { id: string; url: string; deleteToken: string };
+        expect(record.id).toBe("HostId0123456789abcdef");
+        expect(record.deleteToken).toBe("host-del-tok");
+        expect(record.url).toContain("#key=");
+        expect(stderr).toContain("plannotator guide unshare HostId0123456789abcdef --token host-del-tok");
+      }
+    } finally {
+      host.stop(true);
+      rmSync(workDir, { recursive: true, force: true });
+      removeStubbedHtml(stubbed);
+    }
+  }, 30_000);
+});
+
+describe("setup-goal dir through the entrypoint", () => {
+  // Stubs the built HTML like the guide test above: the entrypoint imports it at module load.
+  test("prints the absolute goal folder and nothing else; env beats config; a bad slug exits 1", async () => {
+    const { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { removeStubbedHtml, stubHookDistHtml } = await import("../../../tests/helpers/hook-dist-stub");
+    const workDir = realpathSync(mkdtempSync(join(tmpdir(), "plannotator-goal-dir-entry-")));
+    const stubbed = stubHookDistHtml();
+    try {
+      const dataDir = join(workDir, "data");
+      mkdirSync(dataDir);
+      writeFileSync(join(dataDir, "config.json"), JSON.stringify({ goalsDir: "from-config" }));
+      const entry = resolve(import.meta.dir, "index.ts");
+      const run = async (argv: string[], extra: Record<string, string> = {}) => {
+        const env = { ...process.env, HOME: workDir, USERPROFILE: workDir, PLANNOTATOR_DATA_DIR: dataDir, ...extra };
+        delete env.PLANNOTATOR_GOALS_DIR;
+        Object.assign(env, extra);
+        const proc = Bun.spawn(["bun", "run", entry, ...argv], { cwd: workDir, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+        const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+        return { stdout, stderr, code };
+      };
+
+      const viaConfig = await run(["setup-goal", "dir", "my-goal"]);
+      expect(viaConfig.code, viaConfig.stderr).toBe(0);
+      expect(viaConfig.stdout).toBe(`${join(workDir, "from-config", "my-goal")}\n`);
+      expect(statSync(join(workDir, "from-config", "my-goal")).isDirectory()).toBe(true);
+
+      const viaEnv = await run(["setup-goal", "dir", "my-goal"], { PLANNOTATOR_GOALS_DIR: "~/from-env" });
+      expect(viaEnv.code, viaEnv.stderr).toBe(0);
+      expect(viaEnv.stdout).toBe(`${join(workDir, "from-env", "my-goal")}\n`);
+
+      for (const argv of [["setup-goal", "dir"], ["setup-goal", "dir", "../x"], ["setup-goal", "dir", "a/b"]]) {
+        const bad = await run(argv);
+        expect(bad.code).toBe(1);
+        expect(bad.stdout).toBe("");
+        expect(bad.stderr).toContain("setup-goal dir");
+      }
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+      removeStubbedHtml(stubbed);
+    }
+  }, 30_000);
+});
+
+describe("--title through the entrypoint (#2289)", () => {
+  // Guards the hand-off in apps/hook/server/index.ts: a misused --title stops
+  // the CLI before any session starts, with the strict gate's usage exit (2)
+  // under --require-approval and 1 otherwise. Stubs the built HTML like the
+  // guide test above.
+  test("refuses a misused --title before starting anything", async () => {
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { removeStubbedHtml, stubHookDistHtml } = await import("../../../tests/helpers/hook-dist-stub");
+    const workDir = mkdtempSync(join(tmpdir(), "plannotator-title-entry-"));
+    const stubbed = stubHookDistHtml();
+    try {
+      const entry = resolve(import.meta.dir, "index.ts");
+      const env = { ...process.env, PLANNOTATOR_DATA_DIR: join(workDir, "data") };
+      const run = async (argv: string[]) => {
+        const proc = Bun.spawn(["bun", "run", entry, ...argv], { cwd: workDir, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+        const [stderr, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+        return { stderr, code };
+      };
+      const sessions = await run(["sessions", "--title", "x"]);
+      expect(sessions.code).toBe(1);
+      expect(sessions.stderr).toContain("--title is only supported with: plannotator review, annotate, annotate-last (last)");
+      const strict = await run(["annotate", "plan.md", "--gate", "--json", "--require-approval", "--title"]);
+      expect(strict.code).toBe(2);
+      expect(strict.stderr).toContain("Missing value for --title");
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+      removeStubbedHtml(stubbed);
+    }
+  }, 30_000);
 });

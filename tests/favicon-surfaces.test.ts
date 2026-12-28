@@ -1,13 +1,27 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { inflateSync } from "node:zlib";
-import { FAVICON_PNG_BYTES } from "../packages/core/favicon";
+import { FAVICON_ICO_BYTES, FAVICON_PNG_BYTES } from "../packages/core/favicon";
 
-const APP_FAVICON_LINK =
-  '<link rel="icon" type="image/png" sizes="64x64" href="/favicon.png">';
-const MARKETING_FAVICON_LINK =
-  '<link rel="icon" type="image/png" sizes="256x256" href="/favicon.png">';
+// The server-served entry points link /favicon.ico with its sizes and no type:
+// handleFavicon() answers the one multi-size .ico (Tater sitting), and its
+// response Content-Type is the declaration.
+const SERVED_FAVICON_LINK = '<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">';
+// The portal is a static site with no Plannotator server, so its favicon is
+// the .ico the vite plugin emits and it keeps the typed hint.
+const STATIC_FAVICON_LINK =
+  '<link rel="icon" type="image/x-icon" sizes="16x16 32x32 48x48" href="/favicon.ico">';
+// The marketing site shows the apps' favicon (the owner, 2026-12-21: "the Plannotator inbox favicon should be the
+// main site favicon as well (laptop dude)"). It is a static site, so the icons are plain files: the Inbox's own
+// builds byte for byte. No SVG link: there is no vector of the sprite, and a linked SVG would win over the .ico.
+const MARKETING_FAVICON_LINKS = [
+  '<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">',
+  '<link rel="apple-touch-icon" href="/apple-touch-icon.png">',
+];
+// The touch icon is the sprite on an opaque white ground (a phone paints a transparent one black).
+const MARKETING_TOUCH_ICON_SHA256 = "beb01b4ec30f42cf97d8417cde1561c31e2a2fc463a48154fcd484718c5cd13b";
 
 interface PngStats {
   width: number;
@@ -27,7 +41,7 @@ function paethPredictor(left: number, above: number, upperLeft: number): number 
   return aboveDistance <= upperLeftDistance ? above : upperLeft;
 }
 
-function inspectRgbaPng(bytes: Uint8Array): PngStats {
+function inspectPng(bytes: Uint8Array): PngStats {
   const buffer = Buffer.from(bytes);
   expect(Array.from(buffer.subarray(0, 8))).toEqual([
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -36,7 +50,9 @@ function inspectRgbaPng(bytes: Uint8Array): PngStats {
   const width = buffer.readUInt32BE(16);
   const height = buffer.readUInt32BE(20);
   expect(buffer[24]).toBe(8);
-  expect(buffer[25]).toBe(6);
+  // Colour type 2 is RGB, 6 is RGBA. The studio's file decides which.
+  const colorType = buffer[25];
+  expect([2, 6]).toContain(colorType);
   expect(buffer[28]).toBe(0);
 
   const idatChunks: Buffer[] = [];
@@ -51,7 +67,7 @@ function inspectRgbaPng(bytes: Uint8Array): PngStats {
   }
 
   const inflated = inflateSync(Buffer.concat(idatChunks));
-  const bytesPerPixel = 4;
+  const bytesPerPixel = colorType === 6 ? 4 : 3;
   const stride = width * bytesPerPixel;
   const pixels = Buffer.alloc(stride * height);
   let inputOffset = 0;
@@ -86,8 +102,8 @@ function inspectRgbaPng(bytes: Uint8Array): PngStats {
   let transparentPixels = 0;
   let partialAlphaPixels = 0;
   let opaquePixels = 0;
-  for (let offset = 3; offset < pixels.length; offset += bytesPerPixel) {
-    const alpha = pixels[offset];
+  for (let offset = bytesPerPixel - 1; offset < pixels.length; offset += bytesPerPixel) {
+    const alpha = colorType === 6 ? pixels[offset] : 0xff;
     if (alpha === 0) transparentPixels += 1;
     else if (alpha === 0xff) opaquePixels += 1;
     else partialAlphaPixels += 1;
@@ -102,45 +118,59 @@ async function readRepoFile(path: string): Promise<Buffer> {
 
 describe("favicon surfaces", () => {
   test("every product HTML entry point references the expected favicon", async () => {
-    for (const path of [
-      "apps/hook/index.html",
-      "apps/review/index.html",
-      "apps/portal/index.html",
-    ]) {
-      expect((await readRepoFile(path)).toString()).toContain(APP_FAVICON_LINK);
+    for (const path of ["apps/hook/index.html", "apps/review/index.html", "apps/inbox/index.html"]) {
+      const html = (await readRepoFile(path)).toString();
+      expect(html).toContain(SERVED_FAVICON_LINK);
+      expect(html).not.toContain('rel="icon" type=');
+      expect(html).not.toContain('href="/favicon.png"');
     }
 
-    expect((await readRepoFile("apps/marketing/src/layouts/Base.astro")).toString()).toContain(
-      MARKETING_FAVICON_LINK,
+    expect((await readRepoFile("apps/portal/index.html")).toString()).toContain(
+      STATIC_FAVICON_LINK,
     );
+
+    // Only the Inbox is installed as an app: its server answers the manifest
+    // and the touch icon (packages/server/inbox-app-icons.ts).
+    const inbox = (await readRepoFile("apps/inbox/index.html")).toString();
+    expect(inbox).toContain('<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">');
+    expect(inbox).toContain('<link rel="apple-touch-icon" href="/apple-touch-icon.png">');
+
+    for (const path of [
+      "apps/marketing/src/layouts/Base.astro",
+      "apps/marketing/public/tui-annotate/index.html",
+    ]) {
+      const html = (await readRepoFile(path)).toString();
+      for (const link of MARKETING_FAVICON_LINKS) expect(html).toContain(link);
+      expect(html).not.toContain("/favicon.png");
+      expect(html).not.toContain("/favicon.svg");
+    }
   });
 
   test("the share portal emits its favicon from the shared application asset", async () => {
     const portalConfig = (await readRepoFile("apps/portal/vite.config.ts")).toString();
+    expect(portalConfig).toContain("fileName: 'favicon.ico'");
+    expect(portalConfig).toContain("source: FAVICON_ICO_BYTES");
     expect(portalConfig).toContain("fileName: 'favicon.png'");
     expect(portalConfig).toContain("source: FAVICON_PNG_BYTES");
   });
 
-  test("the shared application favicon is the selected production 64px asset", () => {
-    expect(createHash("sha256").update(FAVICON_PNG_BYTES).digest("hex")).toBe(
-      "8467d50dba314f3b72ab73ba37d406baabd8d74ed72529e853613442a8c65073",
-    );
-    const stats = inspectRgbaPng(FAVICON_PNG_BYTES);
+  test("/favicon.png is the one icon as a square 64 PNG, the sprite padded on a transparent ground", () => {
+    const stats = inspectPng(FAVICON_PNG_BYTES);
     expect(stats).toMatchObject({ width: 64, height: 64 });
+    // The sprite is taller than wide: padded, never stretched, so the sides are transparent.
     expect(stats.transparentPixels).toBeGreaterThan(0);
-    expect(stats.partialAlphaPixels).toBeGreaterThan(0);
-    expect(stats.opaquePixels).toBeGreaterThan(0);
+    expect(stats.opaquePixels).toBeGreaterThan((64 * 64) / 4);
   });
 
-  test("the marketing site ships the selected production 256px asset", async () => {
-    const favicon = await readRepoFile("apps/marketing/public/favicon.png");
-    expect(createHash("sha256").update(favicon).digest("hex")).toBe(
-      "4e99a26b076e421f654df83472c6186b62830d5db8fcd8e97d01947dffac28fd",
-    );
-    const stats = inspectRgbaPng(favicon);
-    expect(stats).toMatchObject({ width: 256, height: 256 });
-    expect(stats.transparentPixels).toBeGreaterThan(0);
-    expect(stats.partialAlphaPixels).toBeGreaterThan(0);
-    expect(stats.opaquePixels).toBeGreaterThan(0);
+  test("the marketing site's icons are the Inbox's favicon", async () => {
+    // Not linked from the head, but outside sites and caches still ask for https://plannotator.ai/favicon.png.
+    expect((await readRepoFile("apps/marketing/public/favicon.ico")).equals(Buffer.from(FAVICON_ICO_BYTES))).toBe(true);
+    expect((await readRepoFile("apps/marketing/public/favicon.png")).equals(Buffer.from(FAVICON_PNG_BYTES))).toBe(true);
+    expect(existsSync(new URL("../apps/marketing/public/favicon.svg", import.meta.url))).toBe(false);
+
+    const touchBytes = await readRepoFile("apps/marketing/public/apple-touch-icon.png");
+    expect(createHash("sha256").update(touchBytes).digest("hex")).toBe(MARKETING_TOUCH_ICON_SHA256);
+    const touch = inspectPng(touchBytes);
+    expect(touch).toMatchObject({ width: 180, height: 180, transparentPixels: 0, partialAlphaPixels: 0 });
   });
 });

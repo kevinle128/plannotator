@@ -16,10 +16,26 @@ export interface CallFlowNode {
   children: CallFlowNode[];
 }
 
-export interface CallFlowTree {
+interface CallFlowTreeBase {
   entry: string;
   tree: CallFlowNode;
 }
+
+interface CallFlowTreeWithRaw extends CallFlowTreeBase {
+  /** Canonical colorless CallDiff rendering for this complete entry tree. */
+  raw: string;
+  /** One-based line where `raw` begins inside the response-level raw output. */
+  rawLineStart: number;
+}
+
+interface CallFlowTreeWithoutRaw extends CallFlowTreeBase {
+  /** Omitted when upstream's per-entry rendering cannot be aligned safely. */
+  raw?: undefined;
+  rawLineStart?: undefined;
+}
+
+/** One structured inferred entry tree, optionally aligned to canonical raw output. */
+export type CallFlowTree = CallFlowTreeWithRaw | CallFlowTreeWithoutRaw;
 
 export interface CallFlowFileImpact {
   entry: string;
@@ -119,6 +135,8 @@ export type CallFlowResponse =
       from: string;
       to: string;
       message?: string;
+      /** Shown above the results when the analysis read only part of the repository. */
+      notice?: string;
       /** Canonical colorless CallDiff rendering, including source locations. */
       raw: string;
       trees: CallFlowTree[];
@@ -138,13 +156,15 @@ export interface ParsedCallDiffWorkerResult {
   from: string;
   to: string;
   message?: string;
+  /** Set by Plannotator, never by the worker: see selectCallFlowPaths. */
+  notice?: string;
   /** Canonical colorless CallDiff rendering, including source locations. */
   raw: string;
   trees: CallFlowTree[];
   diagnostics: CallFlowDiagnostic[];
 }
 
-const MAX_TREES = 100;
+const MAX_TREES = 2_000;
 const MAX_NODES = 5_000;
 const MAX_TREE_DEPTH = 32;
 const MAX_DIAGNOSTICS = 100;
@@ -162,12 +182,12 @@ function boundedString(value: unknown, field: string, max = MAX_TEXT_LENGTH): st
   return value.slice(0, max);
 }
 
-function boundedRaw(value: unknown): string {
+function boundedRaw(value: unknown, maxLength: number): string {
   if (typeof value !== "string") {
     throw new Error("CallDiff worker response is missing its raw diff.");
   }
-  if (value.length > MAX_RAW_LENGTH) {
-    throw new Error("CallDiff raw diff exceeded Plannotator's 1 MB limit.");
+  if (value.length > maxLength) {
+    throw new Error(`CallDiff raw diff exceeded Plannotator's ${maxLength / (1024 * 1024)} MB limit.`);
   }
   return value;
 }
@@ -191,7 +211,10 @@ function boundedRelativeFile(value: unknown): string | undefined {
 }
 
 /** Parse and bound the untrusted JSON emitted by the isolated Node worker. */
-export function parseCallDiffWorkerResult(value: unknown): ParsedCallDiffWorkerResult {
+export function parseCallDiffWorkerResult(
+  value: unknown,
+  { maxRawLength = MAX_RAW_LENGTH, maxNodes = MAX_NODES }: { maxRawLength?: number; maxNodes?: number } = {},
+): ParsedCallDiffWorkerResult {
   if (!isRecord(value) || value.protocol !== 1 || value.ok !== true) {
     const message = isRecord(value) && typeof value.message === "string"
       ? value.message.slice(0, MAX_TEXT_LENGTH)
@@ -201,13 +224,20 @@ export function parseCallDiffWorkerResult(value: unknown): ParsedCallDiffWorkerR
   if (!isRecord(value.result) || !Array.isArray(value.result.trees)) {
     throw new Error("CallDiff worker response is missing its diff trees.");
   }
-  if (value.result.trees.length > MAX_TREES) {
-    throw new Error("CallDiff result exceeded Plannotator's tree limits.");
-  }
+  // A large-but-valid result (many small entry trees — common in Swift, TS,
+  // and other per-function languages) degrades instead of failing: keep the
+  // first MAX_TREES trees and say so in diagnostics (#1351). The caps that
+  // guard against genuinely unbounded worker output (total nodes, depth, raw
+  // length) still throw below.
+  const totalTreeCount = value.result.trees.length;
+  const truncatedTrees = totalTreeCount > MAX_TREES;
+  const boundedTreeCandidates = truncatedTrees
+    ? value.result.trees.slice(0, MAX_TREES)
+    : value.result.trees;
 
   let nodeCount = 0;
   const parseNode = (candidate: unknown, depth: number): CallFlowNode => {
-    if (!isRecord(candidate) || depth > MAX_TREE_DEPTH || ++nodeCount > MAX_NODES) {
+    if (!isRecord(candidate) || depth > MAX_TREE_DEPTH || ++nodeCount > maxNodes) {
       throw new Error("CallDiff result exceeded Plannotator's tree limits.");
     }
     const status = candidate.status;
@@ -236,11 +266,27 @@ export function parseCallDiffWorkerResult(value: unknown): ParsedCallDiffWorkerR
     };
   };
 
-  const trees = value.result.trees.map((candidate): CallFlowTree => {
+  const raw = boundedRaw(value.result.ascii, maxRawLength);
+  const trees = boundedTreeCandidates.map((candidate): CallFlowTree => {
     if (!isRecord(candidate)) throw new Error("CallDiff worker returned an invalid tree.");
+    const entry = boundedString(candidate.entry, "tree entry");
+    const tree = parseNode(candidate.tree, 0);
+    const treeRaw = typeof candidate.ascii === "string"
+      && candidate.ascii.length > 0
+      && candidate.ascii.length <= maxRawLength
+        ? candidate.ascii
+        : undefined;
+    const rawOffset = treeRaw ? raw.indexOf(treeRaw) : -1;
+    if (treeRaw === undefined || rawOffset === -1) return { entry, tree };
+    let rawLineStart = 1;
+    for (let index = 0; index < rawOffset; index += 1) {
+      if (raw.charCodeAt(index) === 10) rawLineStart += 1;
+    }
     return {
-      entry: boundedString(candidate.entry, "tree entry"),
-      tree: parseNode(candidate.tree, 0),
+      entry,
+      raw: treeRaw,
+      rawLineStart,
+      tree,
     };
   });
 
@@ -254,6 +300,12 @@ export function parseCallDiffWorkerResult(value: unknown): ParsedCallDiffWorkerR
       });
     }
   }
+  if (truncatedTrees) {
+    diagnostics.push({
+      level: "warning",
+      message: `Showing the first ${MAX_TREES.toLocaleString("en-US")} of ${totalTreeCount.toLocaleString("en-US")} call trees; the rest were truncated to bound the result.`,
+    });
+  }
 
   return {
     version: boundedString(value.version, "version", 100),
@@ -262,7 +314,7 @@ export function parseCallDiffWorkerResult(value: unknown): ParsedCallDiffWorkerR
     ...(typeof value.result.message === "string" && value.result.message.length > 0
       ? { message: value.result.message.slice(0, MAX_TEXT_LENGTH) }
       : {}),
-    raw: boundedRaw(value.result.ascii),
+    raw,
     trees,
     diagnostics,
   };

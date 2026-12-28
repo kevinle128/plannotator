@@ -1,5 +1,9 @@
+import { withBlankContextPrefixes } from '@plannotator/core/diff-files';
+
 /**
  * Extract line content from a unified diff patch by line number range and side.
+ * A blank context row that lost its leading space counts as a row, as it does
+ * in the drawn diff, so the quoted code matches the line numbers shown.
  */
 export function extractLinesFromPatch(
   patch: string,
@@ -7,26 +11,31 @@ export function extractLinesFromPatch(
   lineEnd: number,
   side: 'old' | 'new'
 ): string {
-  const lines = patch.split('\n');
+  const lines = withBlankContextPrefixes(patch).split('\n');
   const result: string[] = [];
 
   let oldLine = 0;
   let newLine = 0;
+  let inHunk = false;
 
   for (const line of lines) {
+    if (line.startsWith('diff ')) {
+      inHunk = false;
+      continue;
+    }
+
     // Parse hunk header: @@ -oldStart,oldCount +newStart,newCount @@
     const hunkMatch = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
     if (hunkMatch) {
       oldLine = parseInt(hunkMatch[1], 10) - 1;
       newLine = parseInt(hunkMatch[2], 10) - 1;
+      inHunk = true;
       continue;
     }
 
-    // Skip diff headers
-    if (line.startsWith('diff ') || line.startsWith('index ') ||
-        line.startsWith('--- ') || line.startsWith('+++ ')) {
-      continue;
-    }
+    // Skip the file header before the first hunk. Inside one, a removed line
+    // such as "-- comment" is "--- comment" and is content, not a header.
+    if (!inHunk) continue;
 
     const prefix = line[0];
     const content = line.substring(1);
@@ -57,23 +66,5 @@ export function extractLinesFromPatch(
   return result.join('\n');
 }
 
-/** Return true only when the complete source range is represented by one diff hunk. */
-export function isLineRangeInPatch(
-  patch: string,
-  lineStart: number,
-  lineEnd: number,
-  side: 'old' | 'new',
-): boolean {
-  if (!Number.isInteger(lineStart) || !Number.isInteger(lineEnd) || lineStart < 1 || lineEnd < lineStart) {
-    return false;
-  }
-  for (const line of patch.split('\n')) {
-    const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
-    if (!match) continue;
-    const start = Number(side === 'old' ? match[1] : match[3]);
-    const count = Number((side === 'old' ? match[2] : match[4]) ?? '1');
-    if (count === 0) continue;
-    if (lineStart >= start && lineEnd <= start + count - 1) return true;
-  }
-  return false;
-}
+// Shared with the Plannotator Inbox store, which refuses a guided-review comment outside its patch.
+export { isLineRangeInPatch } from '@plannotator/shared/diff-files';

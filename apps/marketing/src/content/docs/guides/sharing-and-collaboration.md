@@ -7,7 +7,7 @@ section: "Guides"
 ---
 
 > [!NOTE]
-> Open source asynchronous link sharing remains available for compatibility but is moving to deprecated support. [Workspaces](/workspaces/) is the primary direction for team sharing. No removal date has been announced.
+> Open source asynchronous link sharing remains available for compatibility but is moving to deprecated support. [Spaces](/workspaces/) is the primary direction for team sharing. No removal date has been announced.
 
 Plannotator can share plans and annotations with teammates via URL. Small markdown shares put compressed content in the URL fragment, so no backend stores the share payload. Larger markdown shares and raw HTML can use an encrypted short URL backed by the [paste service](/docs/guides/self-hosting/#3-deploy-the-paste-service).
 
@@ -97,6 +97,8 @@ Those confirmation steps describe markdown in the Export modal. Raw HTML cannot 
 ### Callback-enabled links
 
 A link creator can configure an `http://` or `https://` callback endpoint and a token. When the recipient chooses **Approve** or **Send Feedback**, the browser posts the action, token, and annotated share URL to that endpoint. For a short link, `annotated_url` can include the complete fragment decryption key. Trust the link creator and callback endpoint with the shared content and key, and use HTTPS to protect the callback in transit.
+
+A 2xx answer from the endpoint may name where the person came from, such as the issue the bot posted the link on: `{ "return_url": "https://github.com/owner/repo/issues/42" }`. The done screen then shows it as a link the person clicks, labeled with its host ("Back to github.com"). The page never moves by itself. Only an `https://` address of at most 2048 characters with no user name or password is shown; any other value, or no value, leaves the done screen as it was.
 
 ## Self-hosting the share portal
 

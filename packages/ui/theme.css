@@ -4,6 +4,8 @@
 
 /* Theme files — each defines .theme-{name} (dark) and .theme-{name}.light */
 @import "./themes/plannotator.css";
+@import "./themes/plannotator-graphite.css";
+@import "./themes/plannotator-modern.css";
 @import "./themes/claude-plus.css";
 @import "./themes/soft-pop.css";
 @import "./themes/adwaita.css";
@@ -23,11 +25,13 @@
 @import "./themes/solar-dusk.css";
 @import "./themes/terminal.css";
 @import "./themes/tokyo-night.css";
+@import "./themes/tokyo-night-moon.css";
 @import "./themes/tinacious.css";
 @import "./themes/cursor.css";
 @import "./themes/cursor-hc.css";
 @import "./themes/cursor-midnight.css";
 @import "./themes/colorblind.css";
+@import "./themes/tritanopia.css";
 @import "./themes/everforest.css";
 @import "./themes/everforest-hard.css";
 @import "./themes/everforest-soft.css";
@@ -36,6 +40,7 @@
 @import "./themes/github.css";
 @import "./themes/one-dark-pro.css";
 @import "./themes/night-owl.css";
+@import "./themes/nightfox.css";
 @import "./themes/ayu-dark.css";
 @import "./themes/poimandres.css";
 @import "./themes/material.css";
@@ -63,10 +68,17 @@
  * selection stay on the textarea: the caret takes the foreground token, and
  * the selection uses a translucent primary wash so the overlay text stays
  * readable through it. During IME composition `.pn-ref-composing` restores
- * the native text so composition underlines render normally. */
+ * the native text so composition underlines render normally.
+ *
+ * No transition: the overlay's `visibility` flips instantly, so a colour
+ * transition here would fade the textarea's glyphs in (blank text at every
+ * composition start) and out (doubled text at every end). With
+ * Korean/Japanese/Chinese IMEs that swap happens on nearly every keystroke,
+ * and the whole field flickers. */
 .pn-ref-input {
   color: transparent;
   caret-color: var(--foreground);
+  transition: none;
 }
 .pn-ref-input::selection {
   background: color-mix(in oklab, var(--primary) 30%, transparent);
@@ -241,6 +253,68 @@
 
 .vim-announcement-dialog {
   animation: vim-announcement-dialog-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* First-run terminal-tools announcement: same entrance as the Vim one, and
+ * under reduced motion the panel still fades in, it just does not travel. */
+.terminal-tools-announcement-backdrop {
+  animation: vim-announcement-backdrop-in 160ms ease-out both;
+}
+
+.terminal-tools-announcement-dialog {
+  animation: vim-announcement-dialog-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .terminal-tools-announcement-dialog {
+    animation: vim-announcement-backdrop-in 160ms ease-out both;
+  }
+}
+
+/* The "New · Watch:" corner block on the announcement footage, flush to the
+ * frame's top-left edge. Colors come from the dialog's own --announce-brand*
+ * variables (Herdr Annotate's badge palette, deliberately not app tokens); the
+ * periwinkle edge runs only along the two sides that meet the footage. The
+ * sheen is a slow diagonal highlight across the whole block every 4s, never a
+ * blink; the dialog drops the --sheen class under reduced motion and the media
+ * query below is the backstop. */
+.terminal-tools-announcement-tag {
+  position: absolute;
+  overflow: hidden;
+  background: var(--announce-brand, #312b52);
+  color: var(--announce-brand-text, #c9c6f1);
+  border-right: 1px solid color-mix(in srgb, var(--announce-brand-accent, #B9C0FF) 55%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--announce-brand-accent, #B9C0FF) 55%, transparent);
+  box-shadow:
+    2px 2px 0 rgba(0, 0, 0, 0.18),
+    4px 6px 18px rgba(0, 0, 0, 0.32);
+}
+
+.terminal-tools-announcement-tag--sheen::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  pointer-events: none;
+  background: linear-gradient(
+    115deg,
+    transparent 38%,
+    color-mix(in srgb, var(--announce-brand-accent, #B9C0FF) 34%, transparent) 50%,
+    transparent 62%
+  );
+  transform: translateX(-100%);
+  animation: terminal-tools-announcement-sheen 4s ease-in-out infinite;
+}
+
+@keyframes terminal-tools-announcement-sheen {
+  0% { transform: translateX(-100%); }
+  45%, 100% { transform: translateX(100%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .terminal-tools-announcement-tag--sheen::after {
+    animation: none;
+    display: none;
+  }
 }
 
 .vim-announcement-switch {
@@ -576,6 +650,7 @@
   --color-muted-foreground: var(--muted-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
+  --color-accent-text: var(--accent-text);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
   --color-success: var(--success);
@@ -596,9 +671,9 @@
   --color-surface-0: var(--surface-0);
   --color-surface-1: var(--surface-1);
   --color-surface-2: var(--surface-2);
-  /* Comment-annotation indicator color. Defaults to each theme's --accent
-   * (see :root below); a theme whose accent is a low-contrast neutral (e.g.
-   * "simple") overrides --annotation-comment directly. */
+  /* Comment-annotation indicator color. Defaults to each theme's
+   * --accent-text (see :root below), which is --accent unless the theme sets
+   * its own; "simple" also overrides --annotation-comment directly. */
   --color-annotation-comment: var(--annotation-comment);
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
@@ -627,9 +702,17 @@
    * the surface/sidebar-aware components expect. Themes that pin explicit
    * values (e.g. "simple") override these. */
   :root {
-    --surface-0: color-mix(in oklch, var(--muted) 40%, var(--background));
+    /* Mobile browser environment. Safe areas are CSS-owned because they are
+     * available before React mounts; the observed viewport values are written
+     * by useViewportEnvironment and fall back cleanly in the utilities below. */
+    --pn-safe-top: env(safe-area-inset-top, 0px);
+    --pn-safe-right: env(safe-area-inset-right, 0px);
+    --pn-safe-bottom: env(safe-area-inset-bottom, 0px);
+    --pn-safe-left: env(safe-area-inset-left, 0px);
+    --pn-touch-target: 2.75rem;
+    --surface-0: color-mix(in var(--pn-mix, oklab), var(--muted) 40%, var(--background));
     --surface-1: var(--muted);
-    --surface-2: color-mix(in oklch, var(--muted) 70%, var(--foreground));
+    --surface-2: color-mix(in var(--pn-mix, oklab), var(--muted) 70%, var(--foreground));
     --sidebar: var(--card);
     --sidebar-foreground: var(--foreground);
     --sidebar-primary: var(--primary);
@@ -638,9 +721,14 @@
     --sidebar-accent-foreground: var(--foreground);
     --sidebar-border: var(--border);
     --sidebar-ring: var(--ring);
-    /* Comment-annotation color follows the theme's accent unless the theme
-     * overrides it (neutral themes whose accent is an illegible gray). */
-    --annotation-comment: var(--accent);
+    /* Accent used as text on the page (`text-accent-text`): the accent itself
+     * unless a theme sets a separate one, where its accent is a pale fill that
+     * text drawn in it would vanish against (Simple, Neutral, Quantum Rose
+     * light). */
+    --accent-text: var(--accent);
+    /* Comment-annotation color follows the theme's accent text unless the
+     * theme overrides it (neutral themes whose accent is an illegible gray). */
+    --annotation-comment: var(--accent-text);
     /* Sensible amber default so a "warning" color utility exists even for
      * themes that don't define --warning. Matches the plannotator theme;
      * per-theme files override these. */
@@ -649,6 +737,14 @@
     --card-ring: rgba(255, 255, 255, 0.08);
     --card-shadow:
       0 0 0 1px var(--card-ring), 0 1px 3px 0 rgba(0, 0, 0, 0.2), 0 2px 8px -2px rgba(0, 0, 0, 0.3);
+    /* Floating surfaces with no border (the tooltip): a faint ring in the
+     * shadow plus a soft drop. The ink is the background taken toward black in
+     * its own hue (the Inbox's Soft float shadow, same formula). Hosts override
+     * --float-shadow to restyle every borderless float at once. */
+    --float-shadow-ink: var(--background);
+    --float-shadow:
+      0 0 0 1px color-mix(in oklab, var(--foreground) 8%, transparent),
+      0 16px 40px -10px color-mix(in oklab, var(--float-shadow-ink) 70%, transparent);
   }
 
   html {
@@ -690,10 +786,42 @@
     --card-shadow:
       0 0 0 1px var(--card-ring), 0 1px 3px 0 rgba(0, 0, 0, 0.04),
       0 2px 8px -2px rgba(0, 0, 0, 0.06);
+    --float-shadow-ink: var(--foreground);
+    --float-shadow:
+      0 0 0 1px color-mix(in oklab, var(--border) 70%, transparent),
+      0 12px 32px -8px color-mix(in oklab, var(--float-shadow-ink) 22%, transparent);
+  }
+
+  @supports (color: oklch(from red l c h)) {
+    :root:not(.light) {
+      --float-shadow-ink: oklab(from var(--background) calc(l * 0.2) calc(a * 0.5) calc(b * 0.5));
+    }
   }
 
   * {
     border-color: var(--border);
+  }
+}
+
+/* Inter's stylistic sets: ss01 (open digits), ss02 (disambiguation: I, l, 0)
+ * and cv01 (alternate one), set on body with font-feature-settings. That
+ * property is inherited by every font on the page, and feature tags mean
+ * different things in each font. On macOS, iOS and Windows that is the look
+ * users know (SF Pro, the system-ui themes' font, draws an open 4 and
+ * straight 6 and 9 with them), so it stays. On desktop Linux, Ubuntu Mono, the
+ * monospace fallback that code review diffs and gutters reach, draws ss02 as
+ * superscript digits (#1961). There (`pn-os-linux`, put on <html> before the
+ * first paint by ThemeProvider: see markRootPlatform in utils/platform.ts) the
+ * sets are named for Inter's families and applied with
+ * font-variant-alternates instead: a named value applies only to text a listed
+ * family renders, so monospace text, Pierre's diffs (inside their shadow
+ * roots), system-ui themes and any fallback font get none of them. */
+@font-feature-values "Inter Variable", "Inter", "InterVariable" {
+  @styleset {
+    pn-inter: 1 2;
+  }
+  @character-variant {
+    pn-inter-one: 1;
   }
 }
 
@@ -702,6 +830,403 @@ body {
   background: var(--background);
   color: var(--foreground);
   font-feature-settings: "ss01", "ss02", "cv01";
+}
+
+:root.pn-os-linux body {
+  font-feature-settings: normal;
+  font-variant-alternates: styleset(pn-inter) character-variant(pn-inter-one);
+}
+
+/* Safari extends the page canvas beneath its floating browser controls. The
+ * plan document is a card-colored nested scroller, so leaving the outer canvas
+ * on `--background` produces an opaque dark band around those controls. Match
+ * the browser canvas to the active surface while preserving the incumbent
+ * background for grid, HTML, Review, loading, and non-editor consumers. */
+html:has([data-pn-browser-canvas="card"]),
+body:has([data-pn-browser-canvas="card"]) {
+  background-color: var(--card);
+}
+
+html:has([data-pn-browser-canvas="background"]),
+body:has([data-pn-browser-canvas="background"]) {
+  background-color: var(--background);
+}
+
+/* Mobile Safari only collapses its browser controls for page scrolling; it
+ * deliberately leaves them expanded when a gesture scrolls a nested element.
+ * Plan opts compact coarse-pointer layouts into document scrolling while the
+ * fixed application-stage architecture remains unchanged everywhere else. */
+html:has([data-pn-document-scroll="true"]),
+body:has([data-pn-document-scroll="true"]) {
+  height: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: auto;
+}
+
+body:has([data-pn-document-scroll="true"]) > #root {
+  height: auto;
+  overflow: visible;
+}
+
+.pn-app-viewport[data-pn-document-scroll="true"] {
+  height: auto;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+/* The application stage owns the top and lateral safe areas. Bottom-edge
+ * surfaces opt into `.pn-safe-bottom` themselves so the home-indicator inset
+ * is never counted twice. The ordered height declarations preserve desktop
+ * behavior and old-browser support before the observer publishes a value. */
+.pn-app-viewport {
+  box-sizing: border-box;
+  height: 100vh;
+  height: 100dvh;
+  height: var(--pn-viewport-height, 100vh);
+  padding-top: var(--pn-safe-top);
+  padding-right: var(--pn-safe-right);
+  padding-left: var(--pn-safe-left);
+}
+
+.pn-safe-top {
+  padding-top: var(--pn-safe-top);
+}
+
+.pn-safe-inline {
+  padding-right: var(--pn-safe-right);
+  padding-left: var(--pn-safe-left);
+}
+
+.pn-safe-bottom {
+  padding-bottom: var(--pn-safe-bottom);
+}
+
+.pn-viewport-bounded {
+  max-height: calc(
+    var(--pn-viewport-height, 100vh) - var(--pn-safe-top) - var(--pn-safe-bottom)
+  );
+}
+
+/* Portaled overlays cannot inherit the application root's safe-area padding.
+ * This utility gives them the same observed visible stage without assuming
+ * that the software keyboard is a rectangular bottom inset. */
+.pn-visible-viewport-overlay {
+  position: fixed;
+  top: var(--pn-viewport-offset-top, 0px);
+  left: var(--pn-viewport-offset-left, 0px);
+  box-sizing: border-box;
+  width: var(--pn-viewport-width, 100vw);
+  height: var(--pn-viewport-height, 100vh);
+  padding-top: max(1rem, var(--pn-safe-top));
+  padding-right: max(1rem, var(--pn-safe-right));
+  padding-bottom: max(1rem, var(--pn-safe-bottom));
+  padding-left: max(1rem, var(--pn-safe-left));
+}
+
+/* Stop background scrolling without fixing the body or rewriting scrollY:
+ * choosing a heading may still scroll the document programmatically. */
+html[data-pn-panel-scroll-lock="true"],
+html[data-pn-panel-scroll-lock="true"] body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+/* Compact panels share one short slide/fade, including interrupted exits. */
+[data-pn-panel-side] {
+  --pn-panel-offset: 100%;
+  transform: none;
+  opacity: 1;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out;
+}
+
+[data-pn-panel-side="left"] { --pn-panel-offset: -100%; }
+
+[data-pn-panel-state="closed"] {
+  transform: translateX(var(--pn-panel-offset));
+  opacity: 0;
+  pointer-events: none;
+}
+
+[data-pn-panel-drag] {
+  --pn-panel-drag-sign: 1;
+  transition: none;
+  opacity: 1;
+}
+
+[data-pn-panel-side="left"][data-pn-panel-drag] { --pn-panel-drag-sign: -1; }
+
+[data-pn-panel-drag="closing"] {
+  transform: translateX(calc(var(--pn-panel-drag-sign) * min(100%, var(--pn-panel-drag-distance))));
+}
+
+@starting-style {
+  [data-pn-panel-state="open"] {
+    transform: translateX(var(--pn-panel-offset));
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-pn-panel-side] { transition: none; transform: none; }
+}
+
+/* Full-stage compact surfaces (for example the Plan navigator) use the same
+ * observed visual viewport as portaled dialogs without inheriting their 1rem
+ * ornamental margin. The stage owns its safe areas and contains scroll-chain
+ * gestures so the document beneath it does not move at a list boundary. */
+.pn-visible-viewport-stage {
+  position: fixed;
+  top: var(--pn-viewport-offset-top, 0px);
+  left: var(--pn-viewport-offset-left, 0px);
+  box-sizing: border-box;
+  width: var(--pn-viewport-width, 100vw);
+  height: var(--pn-viewport-height, 100vh);
+  padding-top: var(--pn-safe-top);
+  padding-right: var(--pn-safe-right);
+  padding-bottom: var(--pn-safe-bottom);
+  padding-left: var(--pn-safe-left);
+  overscroll-behavior: contain;
+}
+
+/* The navigator reuses information-dense desktop browser content, but its
+ * interactive rows become physical controls on touch. Scope both the 44px
+ * target and the TOC's legible type lift to the compact stage only. */
+.pn-hit-target {
+  position: relative;
+}
+
+.pn-hit-target::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: max(100%, 24px);
+  height: max(100%, 24px);
+  transform: translate(-50%, -50%);
+}
+
+[data-pn-plan-navigator="true"] button {
+  min-block-size: var(--pn-touch-target);
+  touch-action: manipulation;
+}
+
+[data-pn-plan-navigator="true"] nav button {
+  font-size: 0.8125rem;
+}
+
+[data-pn-plan-navigator="true"] .file-browser-filter-field {
+  height: var(--pn-touch-target);
+}
+
+[data-pn-plan-navigator="true"] .file-browser-filter-clear {
+  min-inline-size: var(--pn-touch-target);
+}
+
+/* Compact Plan auxiliary stages reuse dense desktop panel contents, but every
+ * nested action remains a physical touch control. This selector is stage-only,
+ * so the incumbent desktop panel geometry stays pixel-identical. */
+[data-pn-compact-plan-stage="true"] button {
+  min-block-size: var(--pn-touch-target);
+  touch-action: manipulation;
+}
+
+/* Existing expanded composers keep their 85dvh desktop proportion. Compact
+ * and touch layouts use the full safe visible stage so the keyboard cannot
+ * strand the footer below an ornamental desktop margin. */
+.pn-responsive-composer-dialog {
+  width: 100%;
+  height: min(36rem, 85vh);
+  height: min(36rem, 85dvh);
+  max-width: 42rem;
+  max-height: 100%;
+}
+
+@media (pointer: coarse), (max-width: 639px), (max-height: 419px) {
+  .pn-responsive-composer-dialog {
+    height: 100%;
+  }
+
+  /* Code review often promotes a line selection straight into the expanded
+   * composer. Keep its idle surface proportional to the content instead of
+   * covering the whole phone; once the keyboard reduces the visible viewport,
+   * the same cap naturally yields to all available space. Plan's explicit
+   * expanded-composer treatment remains unchanged. */
+  .pn-responsive-composer-dialog.pn-review-composer-dialog {
+    height: min(28rem, 100%);
+  }
+}
+
+/* iOS zooms focused text controls below 16px. Scope the correction to
+ * user-authored primary inputs so labels, counters, and diff text stay at the
+ * established desktop scale. The mirror selector keeps skill-token glyphs
+ * metrically identical to the transparent textarea above it. */
+@media (pointer: coarse), (max-width: 639px) {
+  [data-pn-mobile-editable],
+  [data-pn-mobile-editable-mirror] {
+    font-size: 1rem !important;
+  }
+}
+
+/* Shared controls keep their incumbent visual density but gain a physical
+ * 44px target inside the canonical compact touch shell. The root marker comes
+ * from the same JS media query that owns scroll and shell composition, so a
+ * secondary touchscreen cannot reclassify a fine-primary-pointer desktop.
+ * Selecting from `html` also reaches portaled controls outside the app root. */
+html:has([data-pn-compact-touch-layout='true']) [data-pn-touch-target] {
+  min-block-size: var(--pn-touch-target);
+  touch-action: manipulation;
+}
+
+html:has([data-pn-compact-touch-layout='true'])
+  [data-pn-touch-target][data-pn-touch-target-icon] {
+  min-inline-size: var(--pn-touch-target);
+}
+
+/* A phone's file header is as slim as a desktop's (32 px,
+ * COMPACT_FILE_HEADER_HEIGHT) so more of the diff fits. Its controls are
+ * drawn 28px tall and centred, and each is at least 44px wide, so
+ * neighbours never share a hit area. The hit area is the header's full
+ * height and stops at its bottom edge: a tap on the row under a stuck
+ * header reaches that row. Centred above the header's 1px bottom border, a
+ * control sits 1.5px under its top and 2.5px over its bottom. */
+[data-file-header][data-file-header-compact] [data-pn-touch-target] {
+  position: relative;
+  min-block-size: 28px;
+  min-inline-size: var(--pn-touch-target);
+  touch-action: manipulation;
+}
+
+[data-file-header][data-file-header-compact] [data-pn-touch-target]::after {
+  content: '';
+  position: absolute;
+  inset: -1.5px 0 -2.5px;
+}
+
+html:has([data-pn-compact-touch-layout='true'])
+  [data-pn-compact-diff-options]
+  button {
+  min-block-size: var(--pn-touch-target);
+  touch-action: manipulation;
+}
+
+/* The selection toolbar packs its controls at desktop density (2px gaps), so
+ * 44px targets alone would still leave adjacent destructive and comment
+ * actions a mis-tap apart. Space them only inside the compact scope. */
+html:has([data-pn-compact-touch-layout='true'])
+  [data-pn-annotation-toolbar-row] {
+  gap: 0.5rem;
+}
+
+/* Percentages in translate use the toolbar's own width. Correct only its
+ * horizontal overflow; leave the existing transform animation untouched. */
+html:has([data-pn-compact-touch-layout='true'])
+  [data-pn-annotation-toolbar-centered='true'] {
+  translate: clamp(
+    calc(var(--pn-viewport-offset-left, 0px) + var(--pn-safe-left, 0px) - var(--pn-annotation-toolbar-anchor-x) + 50%),
+    0px,
+    calc(var(--pn-viewport-offset-left, 0px) + var(--pn-viewport-width, 100vw) - var(--pn-safe-right, 0px) - var(--pn-annotation-toolbar-anchor-x) - 50%)
+  ) 0;
+}
+
+/* Pinpoint on a touch screen (hooks/usePinpoint): a tap on a link opens it and
+ * a press-and-hold pins it, as in the HTML viewer's bridge. The platform's link
+ * callout would take that hold, so it is off on links while Pinpoint is armed
+ * on a screen without hover. Only while a hold on a link is in progress is its
+ * text unselectable too, so the long press starts no native selection under
+ * the finger; a drag across a link still quotes its words otherwise. */
+@media (hover: none) {
+  [data-pinpoint-armed] :is(a, area),
+  [data-pinpoint-armed] :is(a, area) * {
+    -webkit-touch-callout: none;
+  }
+}
+[data-pinpoint-link-hold],
+[data-pinpoint-link-hold] * {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* The selection toolbar on a touch screen, for hosts that opt in
+ * (configurePlannotatorUI({ touchSelectionToolbar: true }); the attribute is
+ * absent otherwise, so these rules are inert for every other host and on a
+ * computer). It reaches the Inbox too, which has no compact-touch marker:
+ * thumb-sized buttons with 20px glyphs, a little air between them, and a row
+ * that wraps rather than run off a narrow screen. AnnotationToolbar places it
+ * from its measured size (utils/touchToolbarPlacement). */
+.annotation-toolbar[data-pn-annotation-toolbar-touch] {
+  /* Its width never depends on where it sits, so one measurement places it.
+   * The inline max-width (the visible screen less margins and safe areas)
+   * makes the row wrap only when the buttons cannot fit at all. */
+  width: max-content;
+}
+
+.annotation-toolbar[data-pn-annotation-toolbar-touch] [data-pn-annotation-toolbar-row] {
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.375rem;
+}
+
+.annotation-toolbar[data-pn-annotation-toolbar-touch] [data-pn-touch-target] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: var(--pn-touch-target);
+  min-inline-size: var(--pn-touch-target);
+  touch-action: manipulation;
+}
+
+.annotation-toolbar[data-pn-annotation-toolbar-touch] [data-pn-touch-target] > svg,
+.annotation-toolbar[data-pn-annotation-toolbar-touch] [data-pn-touch-target] > span {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.annotation-toolbar[data-pn-annotation-toolbar-touch] [data-pn-touch-target] > span {
+  font-size: 1.125rem;
+  line-height: 1.25rem;
+}
+
+@media (max-width: 359px) {
+  .annotation-toolbar[data-pn-annotation-toolbar-touch] [data-pn-annotation-toolbar-row] {
+    gap: 0.125rem;
+  }
+}
+
+.annotation-toolbar[data-pn-annotation-toolbar-touch]
+  [data-pn-touch-target]:not(:disabled):not([aria-disabled='true']):active {
+  filter: brightness(0.92);
+  transition: filter 100ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .annotation-toolbar[data-pn-annotation-toolbar-touch]
+    [data-pn-touch-target]:not(:disabled):not([aria-disabled='true']):active {
+    filter: brightness(0.9);
+    transition: none;
+  }
+}
+
+html:has([data-pn-compact-touch-layout='true'])
+  [data-pn-touch-target]:not(:disabled):not([aria-disabled='true']):active {
+  filter: brightness(0.92);
+  transition: filter 100ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:has([data-pn-compact-touch-layout='true'])
+    [data-pn-touch-target]:not(:disabled):not([aria-disabled='true']):active {
+    filter: brightness(0.9);
+    transition: none;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .plan-look-choice-option[aria-pressed='false']:hover {
+    border-color: color-mix(in srgb, var(--muted-foreground) 40%, transparent);
+    background: color-mix(in srgb, var(--muted) 35%, transparent);
+  }
 }
 
 .math-inline {
@@ -753,11 +1278,11 @@ body {
 
 /* Glow effects */
 .glow-primary {
-  box-shadow: 0 0 20px oklch(from var(--primary) l c h / 0.15), 0 0 40px oklch(from var(--primary) l c h / 0.05);
+  box-shadow: 0 0 20px oklab(from var(--primary) l a b / 0.15), 0 0 40px oklab(from var(--primary) l a b / 0.05);
 }
 
 .glow-sm {
-  box-shadow: 0 0 10px oklch(from var(--primary) l c h / 0.1);
+  box-shadow: 0 0 10px oklab(from var(--primary) l a b / 0.1);
 }
 
 /* ------------------------------------------------------------------ */
@@ -767,8 +1292,8 @@ body {
 .goal-shell {
   position: relative;
   border-radius: 1rem;
-  border: 1px solid oklch(from var(--border) l c h / 0.3);
-  background: oklch(from var(--muted) l c h / 0.5);
+  border: 1px solid oklab(from var(--border) l a b / 0.3);
+  background: oklab(from var(--muted) l a b / 0.5);
   padding: 1.25rem;
 }
 
@@ -776,7 +1301,7 @@ body {
   position: relative;
   border-radius: 0.625rem;
   background: var(--card);
-  border: 1px solid oklch(from var(--border) l c h / 0.3);
+  border: 1px solid oklab(from var(--border) l a b / 0.3);
   box-shadow: 0 1px 2px -1px rgba(0, 0, 0, 0.12);
   transition: background-color 150ms, box-shadow 150ms, border-color 150ms, opacity 120ms;
 }
@@ -786,16 +1311,16 @@ body {
 }
 
 .goal-row.answered {
-  border-color: oklch(from var(--success) l c h / 0.25);
+  border-color: oklab(from var(--success) l a b / 0.25);
 }
 
 .goal-row.skipped {
-  border-color: oklch(from var(--warning) l c h / 0.25);
+  border-color: oklab(from var(--warning) l a b / 0.25);
 }
 
 .goal-row.active {
   box-shadow:
-    0 0 0 1px oklch(from var(--primary) l c h / 0.3),
+    0 0 0 1px oklab(from var(--primary) l a b / 0.3),
     0 2px 8px -2px rgba(0, 0, 0, 0.12);
 }
 
@@ -803,7 +1328,7 @@ body {
 .goal-row-divider {
   height: 1px;
   margin: 0 0.875rem;
-  background: oklch(from var(--border) l c h / 0.2);
+  background: oklab(from var(--border) l a b / 0.2);
 }
 
 /* CSS-grid accordion — animate rows 0fr ↔ 1fr without measuring */
@@ -845,8 +1370,8 @@ body {
   height: 1rem;
   padding: 0 0.25rem;
   border-radius: 0.25rem;
-  border: 1px solid oklch(from var(--border) l c h / 0.5);
-  background: oklch(from var(--muted) l c h / 0.6);
+  border: 1px solid oklab(from var(--border) l a b / 0.5);
+  background: oklab(from var(--muted) l a b / 0.6);
   color: var(--foreground);
   font-family: var(--font-mono);
   font-size: 0.625rem;
@@ -884,28 +1409,82 @@ body {
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
 }
+/* Except a diff: Pierre (@pierre/diffs) draws its own bar at the bottom of each file's code with ::-webkit-scrollbar,
+ * sized to the room its layout keeps. scrollbar-color is inherited into its shadow root, and Chrome drops
+ * ::-webkit-scrollbar styles under it (a 15px classic bar the layout does not count, cut off at the file's edge). */
+diffs-container {
+  scrollbar-color: auto;
+}
+/* A wide file's bar pinned to the bottom of its pane while its own is below the screen (DiffBottomBar): Pierre's look.
+ * The dock is the pane's last child, stuck to its bottom edge and taking no room. */
+.pn-diff-bottom-dock {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  height: 0;
+}
+.pn-diff-bottom-bar {
+  position: absolute;
+  bottom: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+  background: var(--background);
+  --pn-diff-bar-thumb: color-mix(in srgb, var(--foreground) 28%, var(--background));
+}
+.pn-diff-bottom-bar::-webkit-scrollbar { height: 6px; }
+.pn-diff-bottom-bar::-webkit-scrollbar-thumb { background-color: var(--pn-diff-bar-thumb); border-radius: 3px; }
+@supports (-moz-appearance: none) {
+  .pn-diff-bottom-bar { scrollbar-width: thin; scrollbar-color: var(--pn-diff-bar-thumb) transparent; }
+}
 
 /* Selection */
 ::selection {
-  background: oklch(from var(--primary) l c h / 0.3);
+  background: oklab(from var(--primary) l a b / 0.3);
 }
 
-/* Suppress all color transitions until the app has mounted and the theme
-   is stable. Without this, the global * transition below fires on initial
-   load — className reassignments during React mount trigger a 150ms
-   transition from browser-default black to themed white, causing a visible
-   flash. ThemeProvider adds .transitions-ready after mount. */
+/* No transition runs until the app has mounted and the theme is stable:
+   className reassignments during React mount would otherwise fade a part's
+   own colour transition from browser-default black to the theme's colours.
+   ThemeProvider adds .transitions-ready after mount. */
 html:not(.transitions-ready) * {
   transition-duration: 0s !important;
 }
 
-/* Smooth transitions for theme switching and hover states.
-   Only color properties — transform/opacity are handled per-component
-   to avoid interfering with scroll compositing. */
+/* A hover lands in the frame it happens. Nothing fades or moves on its own:
+   the fill a row, button, tab or menu item takes under the pointer, a
+   selection and a focus ring show at once (people point at these all day; a
+   fade there reads as lag). This rule is unlayered, so it outranks Tailwind's
+   transition utilities (@layer utilities): `transition-colors`, `transition`,
+   `transition-all` and a `transition-opacity` that reveals a row's actions on
+   hover run no transition. A part's own class rule or inline style still sets
+   its own (it out-specifies `*`).
+   A surface that says how it enters and leaves (a menu, popover, tooltip,
+   picker, dialog, backdrop or sheet carrying `data-starting-style:` /
+   `data-[ending-style]:` variants) keeps the motion its utilities give it:
+   revert-layer hands the property back to them. Reduced motion: see the
+   `prefers-reduced-motion` block for those surfaces near the end of this file. */
 * {
-  transition-property: color, background-color, border-color, box-shadow;
-  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
-  transition-duration: 150ms;
+  transition-property: none;
+}
+[class*="starting-style"],
+[class*="ending-style"] {
+  transition-property: revert-layer;
+}
+
+/* A theme switch lands in one frame. ThemeProvider holds .pn-theme-switching
+   on <html> from the moment it swaps the theme classes until two frames after
+   the redraw commits. Without it, every part with its own colour transition
+   would fade at once, which froze the page before it faded. Only timing
+   changes here: a transition already running (a sheet sliding, a menu fading)
+   keeps going. */
+html.pn-theme-switching,
+html.pn-theme-switching *,
+html.pn-theme-switching *::before,
+html.pn-theme-switching *::after {
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
 }
 
 /* Focus states */
@@ -970,7 +1549,7 @@ html:not(.transitions-ready) * {
 }
 
 .file-tree-item.active {
-  background: oklch(from var(--primary) l c h / 0.3);
+  background: oklab(from var(--primary) l a b / 0.3);
   color: var(--primary);
 }
 
@@ -978,11 +1557,11 @@ html:not(.transitions-ready) * {
    the active row's primary tint and visually disappears — tint it with the
    row color instead. :not(:hover) leaves the button's own hover border. */
 .file-tree-item.active .stage-plus:not(:hover) {
-  border-color: oklch(from var(--primary) l c h / 0.5);
+  border-color: oklab(from var(--primary) l a b / 0.5);
 }
 
 .file-tree-item.has-annotations {
-  background: oklch(from var(--primary) l c h / 0.08);
+  background: oklab(from var(--primary) l a b / 0.08);
 }
 
 .file-tree-item.has-annotations:hover {
@@ -990,7 +1569,7 @@ html:not(.transitions-ready) * {
 }
 
 .file-tree-item.active.has-annotations {
-  background: oklch(from var(--primary) l c h / 0.3);
+  background: oklab(from var(--primary) l a b / 0.3);
 }
 
 .file-tree-item .additions,
@@ -1040,6 +1619,22 @@ html:not(.transitions-ready) * {
   background-color: color-mix(in oklab, var(--destructive) 20%, var(--muted));
 }
 
+/* Neither tint nor strike shows on an image: ring it in the side's colour. */
+.plan-diff-word-added img {
+  outline: 2px solid color-mix(in oklab, var(--success) 70%, transparent);
+  outline-offset: 2px;
+}
+.plan-diff-word-removed img {
+  outline: 2px solid color-mix(in oklab, var(--destructive) 60%, transparent);
+  outline-offset: 2px;
+}
+/* The image is a block, so the mark around it would draw as a sliver above and below it. */
+.plan-diff-word-image {
+  padding: 0;
+  background: none;
+  text-decoration: none;
+}
+
 /* Annotation highlights */
 .annotation-highlight {
   border-radius: 2px;
@@ -1048,7 +1643,7 @@ html:not(.transitions-ready) * {
 }
 
 .annotation-highlight.deletion {
-  background: oklch(from var(--destructive) l c h / 0.35);
+  background: oklab(from var(--destructive) l a b / 0.35);
   text-decoration: line-through;
   text-decoration-color: var(--destructive);
   text-decoration-thickness: 2px;
@@ -1069,8 +1664,8 @@ html:not(.transitions-ready) * {
 }
 
 .annotation-highlight.focused {
-  background: oklch(from var(--focus-highlight) l c h / 0.45) !important;
-  box-shadow: 0 0 8px oklch(from var(--focus-highlight) l c h / 0.4);
+  background: oklab(from var(--focus-highlight) l a b / 0.45) !important;
+  box-shadow: 0 0 8px oklab(from var(--focus-highlight) l a b / 0.4);
   border-bottom: 2px solid var(--focus-highlight);
   filter: none;
 }
@@ -1092,25 +1687,25 @@ html:not(.transitions-ready) * {
 /* Clean diff view - added content */
 .plan-diff-added {
   border-left: 3px solid var(--success);
-  background: oklch(from var(--success) l c h / 0.06);
+  background: oklab(from var(--success) l a b / 0.06);
   padding-left: 0.75rem;
   border-radius: 0 0.25rem 0.25rem 0;
   margin: 0.25rem 0;
 }
 .light .plan-diff-added {
-  background: oklch(from var(--success) l c h / 0.06);
+  background: oklab(from var(--success) l a b / 0.06);
 }
 
 /* Clean diff view - removed content */
 .plan-diff-removed {
   border-left: 3px solid var(--destructive);
-  background: oklch(from var(--destructive) l c h / 0.06);
+  background: oklab(from var(--destructive) l a b / 0.06);
   padding-left: 0.75rem;
   border-radius: 0 0.25rem 0.25rem 0;
   margin: 0.25rem 0;
 }
 .light .plan-diff-removed {
-  background: oklch(from var(--destructive) l c h / 0.06);
+  background: oklab(from var(--destructive) l a b / 0.06);
 }
 
 /* Clean diff view - modified content (mix of additions and deletions in one
@@ -1123,7 +1718,7 @@ html:not(.transitions-ready) * {
    background says "look inside, the change is in the text" while staying
    consistent with the green/red/yellow diff convention. */
 .plan-diff-modified {
-  border-left: 3px solid oklch(from var(--warning) l c h / 0.75);
+  border-left: 3px solid oklab(from var(--warning) l a b / 0.75);
   background: transparent;
   padding-left: 0.75rem;
   border-radius: 0 0.25rem 0.25rem 0;
@@ -1137,21 +1732,21 @@ html:not(.transitions-ready) * {
 
 /* Raw diff view - line styles */
 .plan-diff-line-added {
-  background: oklch(from var(--success) l c h / 0.15);
+  background: oklab(from var(--success) l a b / 0.15);
   color: var(--success);
 }
 .plan-diff-line-removed {
-  background: oklch(from var(--destructive) l c h / 0.15);
+  background: oklab(from var(--destructive) l a b / 0.15);
   color: var(--destructive);
   opacity: 0.75;
   text-decoration: line-through;
-  text-decoration-color: oklch(from var(--destructive) l c h / 0.4);
+  text-decoration-color: oklab(from var(--destructive) l a b / 0.4);
 }
 .light .plan-diff-line-added {
-  background: oklch(from var(--success) l c h / 0.12);
+  background: oklab(from var(--success) l a b / 0.12);
 }
 .light .plan-diff-line-removed {
-  background: oklch(from var(--destructive) l c h / 0.12);
+  background: oklab(from var(--destructive) l a b / 0.12);
 }
 
 /* Raw HTML blocks (CommonMark Type 6) rendered via dangerouslySetInnerHTML.
@@ -1231,28 +1826,29 @@ body:has([data-popout="true"]) [data-sidebar-tabs="true"] {
   z-index: -1;
 }
 
-/* GitHub-style alerts: > [!NOTE] / [!TIP] / [!WARNING] / [!CAUTION] / [!IMPORTANT] */
-.alert-note      { border-left-color: #0969da; }
+/* GitHub-style alerts: > [!NOTE] / [!TIP] / [!WARNING] / [!CAUTION] / [!IMPORTANT]
+   The bar is on the alert's starting side (AlertBlock's dir="auto": the right for Hebrew or Arabic). */
+.alert-note      { border-inline-start-color: #0969da; }
 .alert-note      .alert-title { color: #0969da; }
-.alert-tip       { border-left-color: #1a7f37; }
+.alert-tip       { border-inline-start-color: #1a7f37; }
 .alert-tip       .alert-title { color: #1a7f37; }
-.alert-warning   { border-left-color: #9a6700; }
+.alert-warning   { border-inline-start-color: #9a6700; }
 .alert-warning   .alert-title { color: #9a6700; }
-.alert-caution   { border-left-color: #cf222e; }
+.alert-caution   { border-inline-start-color: #cf222e; }
 .alert-caution   .alert-title { color: #cf222e; }
-.alert-important { border-left-color: #8250df; }
+.alert-important { border-inline-start-color: #8250df; }
 .alert-important .alert-title { color: #8250df; }
 
 @media (prefers-color-scheme: dark) {
-  .alert-note      { border-left-color: #4493f8; }
+  .alert-note      { border-inline-start-color: #4493f8; }
   .alert-note      .alert-title { color: #4493f8; }
-  .alert-tip       { border-left-color: #3fb950; }
+  .alert-tip       { border-inline-start-color: #3fb950; }
   .alert-tip       .alert-title { color: #3fb950; }
-  .alert-warning   { border-left-color: #d29922; }
+  .alert-warning   { border-inline-start-color: #d29922; }
   .alert-warning   .alert-title { color: #d29922; }
-  .alert-caution   { border-left-color: #f85149; }
+  .alert-caution   { border-inline-start-color: #f85149; }
   .alert-caution   .alert-title { color: #f85149; }
-  .alert-important { border-left-color: #ab7df8; }
+  .alert-important { border-inline-start-color: #ab7df8; }
   .alert-important .alert-title { color: #ab7df8; }
 }
 
@@ -1352,6 +1948,31 @@ body:has([data-popout="true"]) [data-sidebar-tabs="true"] {
   padding-left: 0.6rem;
   color: var(--muted-foreground);
 }
+/* GFM tables in Ask AI answers. The chat panel is narrow, so a wide table
+   scrolls sideways inside itself instead of widening the message. */
+.ai-markdown table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 0.5rem 0;
+  font-size: 0.95em;
+}
+.ai-markdown th,
+.ai-markdown td {
+  border: 1px solid var(--border);
+  padding: 0.25rem 0.5rem;
+  text-align: left;
+  vertical-align: top;
+}
+.ai-markdown th {
+  background: color-mix(in oklab, var(--muted) 55%, transparent);
+  font-weight: 600;
+}
+.ai-markdown th[align="center"],
+.ai-markdown td[align="center"] { text-align: center; }
+.ai-markdown th[align="right"],
+.ai-markdown td[align="right"] { text-align: right; }
 
 /* Annotation highlights — shared by the plan editor and the code-review
    description annotations. (Moved here from packages/editor/index.css so both
@@ -1375,7 +1996,7 @@ body:has([data-popout="true"]) [data-sidebar-tabs="true"] {
 }
 
 .annotation-highlight.deletion {
-  background: oklch(from var(--destructive) l c h / 0.35);
+  background: oklab(from var(--destructive) l a b / 0.35);
   text-decoration: line-through;
   text-decoration-color: var(--destructive);
   text-decoration-thickness: 2px;
@@ -1396,8 +2017,8 @@ body:has([data-popout="true"]) [data-sidebar-tabs="true"] {
 }
 
 .annotation-highlight.focused {
-  background: oklch(from var(--focus-highlight) l c h / 0.45) !important;
-  box-shadow: 0 0 8px oklch(from var(--focus-highlight) l c h / 0.4);
+  background: oklab(from var(--focus-highlight) l a b / 0.45) !important;
+  box-shadow: 0 0 8px oklab(from var(--focus-highlight) l a b / 0.4);
   border-bottom: 2px solid var(--focus-highlight);
   filter: none;
 }
@@ -1412,16 +2033,199 @@ body:has([data-popout="true"]) [data-sidebar-tabs="true"] {
   cursor: pointer;
 }
 
+/* Document text size (Settings → Display → Text size, #2066; see
+   utils/documentTextSize). The app sets data-doc-text-size and
+   --doc-text-scale (size / 15) on the document element only away from the
+   default, so at the default none of this applies and the document draws
+   exactly as it always has. Scoped to the blocks of a document container
+   (data-doc-text-root: the Viewer's article and the plan diff's): every block
+   carries data-block-id, the plan diff's blocks data-diff-block-index, the
+   frontmatter card and the raw diff data-doc-text. So the header, panels,
+   badges, menus and popovers keep their size; diagrams draw themselves and the
+   table / diagram popouts are app chrome, so both are left out. Named sizes
+   scale through Tailwind's type scale, the inherited size through each block
+   root, the renderers' fixed sizes one by one (sizes under 12 px, the card's
+   pills and the diff gutters, stay as they are), and the list markers,
+   checkboxes and the question card's controls with the text they sit beside.
+   Unlayered, so it outranks Tailwind's utilities, except the inherited size,
+   which sits in the base layer so a block's own size class still wins. */
+[data-doc-text-size] [data-doc-text-root] :is([data-block-id], [data-diff-block-index], [data-doc-text]):not([data-diagram-block], [data-diagram-block] *, [data-popout], [data-popout] *) {
+  --text-xs: max(11px, calc(0.75rem * var(--doc-text-scale, 1)));
+  --text-sm: calc(0.875rem * var(--doc-text-scale, 1));
+  --text-base: calc(1rem * var(--doc-text-scale, 1));
+  --text-lg: calc(1.0625rem * var(--doc-text-scale, 1));
+  --text-xl: calc(1.1875rem * var(--doc-text-scale, 1));
+  --text-2xl: calc(1.375rem * var(--doc-text-scale, 1));
+  --text-3xl: calc(1.625rem * var(--doc-text-scale, 1));
+  --text-4xl: calc(1.875rem * var(--doc-text-scale, 1));
+  --text-5xl: calc(2rem * var(--doc-text-scale, 1));
+}
+@layer base {
+  /* The size a block inherits (a list row and its marker, an alert's title):
+     only on the outermost block, so a nested one never compounds it. */
+  [data-doc-text-size] [data-doc-text-root] :is([data-block-id], [data-diff-block-index], [data-doc-text]):not([data-diagram-block], [data-diagram-block] *, [data-popout], [data-popout] *):not(:is([data-block-id], [data-diff-block-index], [data-doc-text]) *) {
+    font-size: calc(1em * var(--doc-text-scale, 1));
+  }
+}
+[data-doc-text-size] [data-doc-text-root] :is([data-block-id], [data-diff-block-index], [data-doc-text], [data-block-id] *, [data-diff-block-index] *, [data-doc-text] *):not([data-diagram-block], [data-diagram-block] *, [data-popout], [data-popout] *).text-\[15px\] {
+  font-size: calc(15px * var(--doc-text-scale, 1));
+}
+[data-doc-text-size] [data-doc-text-root] :is([data-block-id], [data-diff-block-index], [data-doc-text], [data-block-id] *, [data-diff-block-index] *, [data-doc-text] *):not([data-diagram-block], [data-diagram-block] *, [data-popout], [data-popout] *).text-\[13\.5px\] {
+  font-size: calc(13.5px * var(--doc-text-scale, 1));
+}
+[data-doc-text-size] [data-doc-text-root] :is([data-block-id], [data-diff-block-index], [data-doc-text], [data-block-id] *, [data-diff-block-index] *, [data-doc-text] *):not([data-diagram-block], [data-diagram-block] *, [data-popout], [data-popout] *).text-\[13px\] {
+  font-size: calc(13px * var(--doc-text-scale, 1));
+}
+[data-doc-text-size] [data-doc-text-root] :is([data-block-id], [data-diff-block-index], [data-doc-text], [data-block-id] *, [data-diff-block-index] *, [data-doc-text] *):not([data-diagram-block], [data-diagram-block] *, [data-popout], [data-popout] *).text-\[12\.5px\] {
+  font-size: calc(12.5px * var(--doc-text-scale, 1));
+}
+/* Fenced code (`pre code.pn-code`, 0.8125rem in the app's stylesheet). */
+[data-doc-text-size] [data-doc-text-root] :is([data-block-id], [data-diff-block-index], [data-doc-text]):not([data-diagram-block], [data-diagram-block] *, [data-popout], [data-popout] *) pre code.pn-code {
+  font-size: calc(0.8125rem * var(--doc-text-scale, 1));
+}
+/* A question card's context (QuestionContext's own stylesheet). */
+[data-doc-text-size] [data-doc-text-root] [data-block-id] .question-context :is(p, .text-sm) {
+  font-size: calc(13px * var(--doc-text-scale, 1));
+}
+[data-doc-text-size] [data-doc-text-root] [data-block-id] .question-context :is(h1, h2) {
+  font-size: calc(14px * var(--doc-text-scale, 1));
+}
+[data-doc-text-size] [data-doc-text-root] [data-block-id] .question-context h3 {
+  font-size: calc(13.5px * var(--doc-text-scale, 1));
+}
+/* List markers (ListMarker): the numeral's column and the task circle. */
+[data-doc-text-size] [data-doc-text-root] [data-list-numeral] {
+  min-width: calc(1.5rem * var(--doc-text-scale, 1)) !important;
+}
+[data-doc-text-size] [data-doc-text-root] [data-list-check] {
+  width: calc(1rem * var(--doc-text-scale, 1));
+  height: calc(1rem * var(--doc-text-scale, 1));
+  margin-top: calc(3px * var(--doc-text-scale, 1));
+}
+/* A question card's choice controls (QuestionBlock), beside 13.5 px text. */
+[data-doc-text-size] [data-doc-text-root] [data-question-control] {
+  width: calc(15px * var(--doc-text-scale, 1));
+  height: calc(15px * var(--doc-text-scale, 1));
+}
+[data-doc-text-size] [data-doc-text-root] [data-question-control]:is(input) {
+  margin-top: calc(3px * var(--doc-text-scale, 1));
+}
+[data-doc-text-size] [data-doc-text-root] [data-question-control]:not(input) {
+  font-size: calc(11px * var(--doc-text-scale, 1));
+}
+/* A card that takes no answer draws no control: the picked choice keeps a tick in the control's place, the others
+   an empty one, so nothing moves when a card locks. Over any host's own drawn control (the Inbox's on a touch
+   screen), hence !important. Two stay as they were: a locked card still tagged open, and forced colours (the
+   system's control). */
+@media not (forced-colors: active) {
+  .question-block:not([data-question-status="open"]:not([data-question-ended])) [data-question-control]:is(input):disabled {
+    appearance: none !important;
+    -webkit-appearance: none !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: none !important;
+    opacity: 1 !important;
+  }
+  .question-block:not([data-question-status="open"]:not([data-question-ended])) [data-question-control]:is(input):disabled::before {
+    content: none !important;
+  }
+  .question-block:not([data-question-status="open"]:not([data-question-ended])) [data-question-control]:is(input):disabled:checked {
+    background: var(--primary) !important;
+    clip-path: polygon(12% 52%, 24% 40%, 41% 57%, 76% 20%, 88% 32%, 41% 81%);
+  }
+}
+/* Ended without an answer (QuestionStatusLabel.ended): all but the reason draws quiet. The foot keeps its strength:
+   what a host puts there on an ended card still takes a press. */
+.question-block[data-question-ended] > :not([data-question-ended-reason], [data-question-foot], :has([data-question-tiles])),
+.question-block[data-question-ended] :is([data-question-tile-picture], [data-question-tile-caption]) {
+  opacity: 0.6;
+}
+.question-block[data-question-ended] > [data-question-ended-reason] {
+  overflow-wrap: anywhere;
+}
+/* Nothing is recommended on a card that takes no answer; a tile keeps the tag's space, so the tiles keep their height. */
+.question-block[data-question-ended] [data-question-recommendation] { display: none; }
+.question-block[data-question-ended] [data-question-tile] [data-question-tag="rec"] { visibility: hidden; }
+
+/* Document font (Settings → Display → Document font, #1657; see
+   utils/documentFont). The app sets data-doc-font and --doc-font-family on the
+   document element only away from the default, so at the default none of this
+   applies. Same scope as Text size: the outermost blocks of a document
+   container, leaving out diagrams and the popouts. Headings, lists, tables and
+   question cards inherit it; code keeps its monospace font because Tailwind's
+   preflight sets it on code / pre and font-mono marks inline code, the raw
+   diff and the gutters. In the base layer so a block's own font utility
+   (font-mono on the raw diff) still wins. */
+@layer base {
+  [data-doc-font] [data-doc-text-root] :is([data-block-id], [data-diff-block-index], [data-doc-text]):not([data-diagram-block], [data-diagram-block] *, [data-popout], [data-popout] *):not(:is([data-block-id], [data-diff-block-index], [data-doc-text]) *) {
+    font-family: var(--doc-font-family);
+  }
+  /* The HTML embed's and SVG fence's captions and Show more are controls. */
+  [data-doc-font] [data-doc-text-root] :is(figcaption, [data-html-embed-more]) {
+    font-family: var(--font-sans);
+  }
+}
+
+/* Source line numbers (Settings → Display → Source line numbers, #1650; see
+   utils/sourceLineAttrs). Each block carries data-doc-source-line and draws
+   it as its own ::before: no element, so nothing that walks a block's
+   children or text meets it and the switch never adds a node. It shows only
+   when the host opted in (hooks/useDocumentSourceLineNumbers sets
+   data-doc-source-lines on the document element) and only inside the
+   Viewer's article (data-doc-source-root), never in the plan diff, the Inbox
+   or code review. Not on phones or in print. The article's left side grows
+   to hold a span label such as 128–135 (about 3.6rem with its gap): the
+   Clean look has only the plan area's 2.5rem beside it and the scroll area
+   clips sideways; the Grid card's own padding is 2–3rem. */
+@media screen and (min-width: 48rem) {
+  [data-doc-source-lines] [data-doc-source-root] [data-doc-source-line]::before {
+    content: attr(data-doc-source-line);
+    position: absolute;
+    right: 100%;
+    top: 0;
+    z-index: 1;
+    margin-right: 0.75rem;
+    font-family: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    font-style: normal;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: normal;
+    line-height: 1rem;
+    text-decoration: none;
+    text-transform: none;
+    white-space: nowrap;
+    color: color-mix(in oklab, var(--muted-foreground) 70%, transparent);
+    pointer-events: none;
+    user-select: none;
+  }
+  [data-doc-source-lines] [data-doc-source-root="clean"] {
+    padding-left: 1.5rem;
+  }
+  [data-doc-source-lines] [data-doc-source-root="grid"] {
+    padding-left: 4rem;
+  }
+}
+
 /* Reduced motion: Base UI popups (dialogs, menus, popovers, tooltips) animate
    via [data-starting-style]/[data-ending-style] transitions — those attributes
    only exist during the enter/exit phases, so zeroing transitions here makes
    open/close instant without touching any other transition in the app. Base UI
    detects the absence of a running transition and unmounts immediately.
    The doubled .popover-enter selector out-specifies the app-level keyframe
-   rule without !important. */
+   rule without !important. A surface opening (the transition runs after
+   data-starting-style is gone) only fades in: no scale, no slide. A tooltip
+   Base UI marks [data-instant] (the pointer moved on from another tooltip,
+   focus, a dismiss) shows and hides at once: its own data-[instant]:transition-none is layered, so the opacity
+   rule above would otherwise win. */
 @media (prefers-reduced-motion: reduce) {
+  [class*="starting-style"],
+  [class*="ending-style"] {
+    transition-property: opacity;
+  }
   [data-starting-style],
-  [data-ending-style] {
+  [data-ending-style],
+  [data-instant] {
     transition: none;
   }
   .popover-enter.popover-enter {

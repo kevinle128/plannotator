@@ -29,6 +29,8 @@ Agent resubmits → Plan Diff shows what changed
 
 The hook configuration lives at `apps/hook/hooks/hooks.json` and matches the `ExitPlanMode` tool name.
 
+On Claude Code 2.1.287 or newer, the [Plannotator mod](/docs/guides/claude-code/#the-plannotator-mod) runs plan review instead of the hook, and Claude does not wait. When the review opens, Claude ends its turn, and your decision arrives later as a message. A revised plan updates the same tab. After you approve, Claude calls `ExitPlanMode` once more and works from the exact plan text you approved.
+
 ## Codex flow
 
 Codex does not expose a dedicated `ExitPlanMode` interception point. Instead, Plannotator integrates through Codex's experimental `Stop` hook.
@@ -70,6 +72,34 @@ When you select text in the plan, the annotation toolbar appears with these opti
 | **Global comment** | General feedback (not tied to text) | "The plan looks good overall but needs tests" |
 
 If you want a replacement or an insertion, ask for it in a comment ("Change `WebSocket` to `SSE`" or "Add a retry mechanism here") — the agent will incorporate it during the revision.
+
+A comment saves with `Cmd/Ctrl+Enter`; plain Enter adds a new line. If `Cmd/Ctrl+Enter` is taken on your computer, or you prefer chat-style keys, turn on **Enter saves a comment** in Settings → General: Enter then saves and Shift+Enter adds a new line, in every comment box (plan review, annotate, code review and the Inbox's file comments). `Cmd/Ctrl+Enter` keeps saving. The setting is kept in your browser; other Plannotator tabs already open, an open Inbox tab included, pick up a change after a reload. The Inbox's reply box is a message, not a comment: Enter there stays a new line.
+
+## Comments on part of an image
+
+Click an image in the plan to open it in the image viewer, then turn on **Comment** (at the bottom on a phone):
+
+- **Click** a spot to pin a comment to it.
+- **Drag** to draw a box over the part you mean, at any zoom. On a phone one finger draws and two fingers move and zoom the image.
+
+The comment box opens beside the pin or box. **Save** adds the comment and Comment stays on, so you can add several in a row. `Esc` turns it off. With it off, dragging moves the image, and the wheel or a pinch zooms.
+
+With the keyboard, turn Comment on, frame the spot with **Actual size** and the arrow or page keys on the focused image, then press `Enter`: the comment is about the part of the image on screen.
+
+The count beside Comment opens the comments on that image; choosing one zooms to its spot. The comments are also listed in the annotations panel like any other, and selecting one there opens the viewer on its spot. To move a pin or box, delete the comment and place it again.
+
+Your agent receives the image as written in the plan, its line, and the spot in the image's own pixels, so it can crop exactly there:
+
+```
+## 2. (line 63) Feedback on a region of the image figures/status-colors.png
+Image: figures/status-colors.png (line 63)
+Region: x=1820 y=380 w=420 h=160 (of 3664×1453)
+> the "paused" box should be grey, not orange
+```
+
+A pin reads `Point: x=812 y=344 (of 3664×1453)` instead.
+
+This works for images written in markdown (`![alt](path)`), in plan review and in annotate. A share link keeps the comment but not its spot.
 
 ## Image attachments
 

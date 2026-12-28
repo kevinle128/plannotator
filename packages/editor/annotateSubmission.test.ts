@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { AnnotationType, type Annotation, type CodeAnnotation, type EditorAnnotation } from "@plannotator/ui/types";
 import { parseMarkdownToBlocks, type LinkedDocAnnotationEntry } from "@plannotator/ui/utils/parser";
 import {
+  ANNOTATE_NO_FEEDBACK_SENTENCE,
   buildAnnotateApprovalBody,
   buildCompleteAnnotateFeedback,
-  getAnnotateApprovalPolicy,
 } from "./annotateSubmission";
 
 describe("annotate approval submission", () => {
@@ -51,43 +51,6 @@ describe("annotate approval submission", () => {
       ...input,
       selectedMessageId: "message-2",
     })).toEqual({ draftGeneration: 4 });
-  });
-
-  test("labels capable feedback approvals and requires a non-blocking confirmation", () => {
-    expect(getAnnotateApprovalPolicy({
-      gate: true,
-      approvalNotesSupported: true,
-      hasFeedback: true,
-    })).toEqual({
-      label: "Approve with Notes",
-      title: "Approve with Notes — send notes as non-blocking guidance",
-      confirmation: {
-        title: "Approve with Notes?",
-        message: "This approves the artifact, sends your notes as non-blocking guidance, and closes the gate. Unlike Send Feedback, it does not request changes.",
-        confirmText: "Approve with Notes",
-      },
-    });
-  });
-
-  test("keeps ordinary approval presentation when notes are absent or unsupported", () => {
-    expect(getAnnotateApprovalPolicy({
-      gate: true,
-      approvalNotesSupported: true,
-      hasFeedback: false,
-    })).toEqual({
-      label: "Approve",
-      title: "Approve — no changes requested",
-      confirmation: null,
-    });
-    expect(getAnnotateApprovalPolicy({
-      gate: true,
-      approvalNotesSupported: false,
-      hasFeedback: true,
-    })).toEqual({
-      label: "Approve",
-      title: "Approve — no changes requested",
-      confirmation: null,
-    });
   });
 
   test("composes every annotate feedback source into approval notes", () => {
@@ -179,29 +142,31 @@ describe("annotate approval submission", () => {
   });
 
   // Regression: the export must parse each linked doc the same way the viewer
-  // rendered it. A plain-text source (.yaml/.json/.toml/…) whose first line is
-  // `---` is real content — a multi-document YAML, not frontmatter. Stripping
-  // it here shifted every block id, so the line labels came out wrong (or the
-  // annotation's block vanished and the label was dropped entirely).
-  test("keeps linked-doc line labels correct for plain-text sources that open with ---", () => {
+  // rendered it. A config source (.yaml/.json/.toml/…) is ONE code block over
+  // the raw file, and a first-line `---` is real content (a multi-document
+  // YAML), not frontmatter. Each comment must name the lines it sits on: a
+  // block-span label reads `(lines 1–6)` for every comment in the file.
+  test("keeps linked-doc line labels correct for config sources that open with ---", () => {
     const yaml = "---\napiVersion: v1\nkind: Service\n---\napiVersion: v1\nkind: ConfigMap\n";
-    const yamlBlocks = parseMarkdownToBlocks(yaml, { frontmatter: false });
-    const firstDocument = yamlBlocks.find(
-      (block) => block.type === "paragraph" && block.content.startsWith("apiVersion: v1"),
-    );
-    if (!firstDocument) throw new Error("expected the first YAML document to parse as a block");
-    expect(firstDocument.startLine).toBe(2);
-
-    const linkedAnnotation: Annotation = {
-      id: "yaml-1",
-      blockId: firstDocument.id,
-      startOffset: 0,
-      endOffset: 14,
+    const comment = (id: string, quote: string, startOffset: number): Annotation => ({
+      id,
+      blockId: "block-0",
+      startOffset,
+      endOffset: startOffset + quote.length,
       type: AnnotationType.COMMENT,
-      text: "Pin the API version.",
-      originalText: "apiVersion: v1",
+      text: `Note ${id}.`,
+      originalText: quote,
       createdA: 1,
-    };
+    });
+    // The SECOND `apiVersion: v1` (line 5): its stored offset names the
+    // line, not the quote's first occurrence (line 2). The highlighter stores
+    // this measured offset for a code document (Viewer.codeDocumentRepeatedLine
+    // drives a real selection to it).
+    const linkedAnnotations = [
+      comment("yaml-1", "kind: ConfigMap", yaml.indexOf("kind: ConfigMap")),
+      comment("yaml-2", "apiVersion: v1", yaml.lastIndexOf("apiVersion: v1")),
+      comment("yaml-3", "kind: Service\n---", yaml.indexOf("kind: Service")),
+    ];
 
     const feedback = buildCompleteAnnotateFeedback({
       blocks: [],
@@ -209,7 +174,7 @@ describe("annotate approval submission", () => {
       globalAttachments: [],
       linkedDocuments: new Map<string, LinkedDocAnnotationEntry>([
         ["/infra/deploy.yaml", {
-          annotations: [linkedAnnotation],
+          annotations: linkedAnnotations,
           globalAttachments: [],
           markdown: yaml,
         }],
@@ -223,10 +188,10 @@ describe("annotate approval submission", () => {
       savedFileChangesSection: "",
     });
 
-    expect(feedback).toContain("(lines 2–3) ");
-    expect(feedback).toContain('Feedback on: "apiVersion: v1"');
-    // The frontmatter-stripping parse would have relabeled this block to line 5.
-    expect(feedback).not.toContain("lines 5–6");
+    expect(feedback).toContain('(line 6) Feedback on: "kind: ConfigMap"');
+    expect(feedback).toContain('(line 5) Feedback on: "apiVersion: v1"');
+    expect(feedback).toContain("(lines 3–4) ");
+    expect(feedback).not.toContain("lines 1–6");
   });
 
   test("still strips frontmatter for markdown linked docs", () => {
@@ -266,5 +231,52 @@ describe("annotate approval submission", () => {
     });
 
     expect(feedback).toContain("(line 5) ");
+  });
+
+  // Guards the framing machinery the discard path still rides: a framed
+  // payload prefixes the zero-state sentence, an unframed one never does, and
+  // at zero content the frame is idempotent (the discard body stays
+  // byte-identical to the legacy zero payload).
+  test("approval framing prefixes the zero-state sentence before the note", () => {
+    const note: Annotation = {
+      id: "global-note-1",
+      blockId: "",
+      startOffset: 0,
+      endOffset: 0,
+      type: AnnotationType.GLOBAL_COMMENT,
+      text: "watch the migration",
+      originalText: "",
+      createdA: 1,
+    };
+    const base = {
+      blocks: [],
+      annotations: [note],
+      globalAttachments: [],
+      linkedDocuments: new Map<string, LinkedDocAnnotationEntry>(),
+      editorAnnotations: [] as EditorAnnotation[],
+      codeAnnotations: [] as CodeAnnotation[],
+      title: "File Feedback",
+      subject: "file",
+      sourceConverted: false,
+      directEditsSection: "",
+      savedFileChangesSection: "",
+    };
+
+    const changeRequest = buildCompleteAnnotateFeedback(base);
+    const approval = buildCompleteAnnotateFeedback({ ...base, approvalFraming: true });
+
+    expect(changeRequest).toContain("watch the migration");
+    expect(changeRequest.startsWith(ANNOTATE_NO_FEEDBACK_SENTENCE)).toBe(false);
+    expect(approval.startsWith(ANNOTATE_NO_FEEDBACK_SENTENCE)).toBe(true);
+    expect(approval).toContain("watch the migration");
+
+    // Idempotent at zero: the discard path (no annotations + framing) emits
+    // the sentence exactly once — byte-identical to the legacy zero payload.
+    const discard = buildCompleteAnnotateFeedback({
+      ...base,
+      annotations: [],
+      approvalFraming: true,
+    });
+    expect(discard).toBe(ANNOTATE_NO_FEEDBACK_SENTENCE);
   });
 });

@@ -1,6 +1,12 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { CodeAnnotation, SelectedLineRange, CodeAnnotationType, TokenAnnotationMeta, ConventionalLabel, ConventionalDecoration } from '@plannotator/ui/types';
 import { useDismissOnOutsideAndEscape } from '@plannotator/ui/hooks/useDismissOnOutsideAndEscape';
+import { countToolbarAction } from '@plannotator/ui/utils/usageCount';
+import {
+  hasPrimaryCoarsePointer,
+  shouldUseExpandedComposer,
+  useVisibleViewportBounds,
+} from '@plannotator/ui/hooks/useViewportEnvironment';
 import { extractLinesFromPatch } from '../utils/patchParser';
 import type { DiffTokenEventBaseProps } from '@pierre/diffs';
 
@@ -30,6 +36,12 @@ interface UseAnnotationToolbarArgs {
   onLineSelection: (range: SelectedLineRange | null) => void;
   onAddAnnotation: (type: CodeAnnotationType, text?: string, suggestedCode?: string, originalCode?: string, conventionalLabel?: ConventionalLabel, decorations?: ConventionalDecoration[], tokenMeta?: TokenAnnotationMeta) => void;
   onEditAnnotation: (id: string, text?: string, suggestedCode?: string, originalCode?: string, conventionalLabel?: ConventionalLabel | null, decorations?: ConventionalDecoration[]) => void;
+  /**
+   * The toolbar is only an Ask box (a host with no comments): the expanded
+   * comment composer a touch screen gets is never opened, so the Ask box keeps
+   * its outside-click and Escape dismissal.
+   */
+  askOnly?: boolean;
 }
 
 // Per-range draft storage (survives component remounts, e.g. file switches)
@@ -53,7 +65,12 @@ function draftKey(filePath: string, range: SelectedLineRange): string {
   return `${filePath}:${range.side}:${start}-${end}`;
 }
 
-export function useAnnotationToolbar({ patch, filePath, isFocused, onLineSelection, onAddAnnotation, onEditAnnotation }: UseAnnotationToolbarArgs) {
+export function useAnnotationToolbar({ patch, filePath, isFocused, onLineSelection, onAddAnnotation, onEditAnnotation, askOnly = false }: UseAnnotationToolbarArgs) {
+  const visibleBounds = useVisibleViewportBounds(16);
+  const expandedComposerRequired = !askOnly && shouldUseExpandedComposer({
+    bounds: visibleBounds,
+    coarsePointer: hasPrimaryCoarsePointer(),
+  });
   const toolbarRef = useRef<HTMLDivElement>(null);
   const lastMousePosition = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const tokenAnchorRef = useRef<TokenMeta | null>(null);
@@ -70,6 +87,9 @@ export function useAnnotationToolbar({ patch, filePath, isFocused, onLineSelecti
   const [editingAnnotationId, setEditingAnnotationId] = useState<string | null>(null);
   const [conventionalLabel, setConventionalLabel] = useState<ConventionalLabel | null>(null);
   const [decorations, setDecorations] = useState<ConventionalDecoration[]>([]);
+  /** The open suggestion box was emptied over selected lines: suggest removing them (#4797). */
+  const removingLines = showSuggestedCode && selectedOriginalCode.length > 0 && suggestedCode.trim().length === 0 && suggestedCode !== selectedOriginalCode;
+  const canSubmit = commentText.trim().length > 0 || suggestedCode.trim().length > 0 || removingLines;
 
   // Refs to avoid stale closures in saveDraft
   const formRef = useRef({ commentText, suggestedCode, showSuggestedCode, conventionalLabel, decorations });
@@ -86,7 +106,8 @@ export function useAnnotationToolbar({ patch, filePath, isFocused, onLineSelecti
     if (!range || editingRef.current) return;
     const form = formRef.current;
     const key = draftKey(filePath, range);
-    if (form.commentText.trim() || form.suggestedCode.trim() || form.conventionalLabel) {
+    // An open suggestion box is kept even emptied: that is a removal (#4797).
+    if (form.commentText.trim() || form.suggestedCode.trim() || form.showSuggestedCode || form.conventionalLabel) {
       draftStore.set(key, {
         ...form,
         range,
@@ -154,7 +175,7 @@ export function useAnnotationToolbar({ patch, filePath, isFocused, onLineSelecti
     setEditingAnnotationId(null);
     setAskAIMode(false);
     setShowCodeModal(false);
-    setShowCommentModal(false);
+    setShowCommentModal(expandedComposerRequired);
 
     const draft = draftStore.get(draftKey(filePath, range));
     if (draft) {
@@ -181,7 +202,7 @@ export function useAnnotationToolbar({ patch, filePath, isFocused, onLineSelecti
     setSelectedOriginalCode(extractLinesFromPatch(patch, start, end, side as 'old' | 'new'));
 
     onLineSelection(range);
-  }, [patch, filePath, onLineSelection, saveDraft]);
+  }, [expandedComposerRequired, patch, filePath, onLineSelection, saveDraft]);
 
   // Handle line selection end (gutter clicks)
   const handleLineSelectionEnd = useCallback((range: SelectedLineRange | null) => {
@@ -194,32 +215,46 @@ export function useAnnotationToolbar({ patch, filePath, isFocused, onLineSelecti
     }
 
     const mousePos = lastMousePosition.current;
-    openToolbar(range, { top: mousePos.y + 10, left: mousePos.x });
-  }, [onLineSelection, openToolbar]);
+    const hasPointerPosition = mousePos.x > 0 || mousePos.y > 0;
+    openToolbar(range, hasPointerPosition
+      ? { top: mousePos.y + 10, left: mousePos.x }
+      : {
+          top: visibleBounds.top + visibleBounds.height / 2,
+          left: visibleBounds.left + visibleBounds.width / 2,
+        }
+    );
+  }, [onLineSelection, openToolbar, visibleBounds]);
 
   /** Open the ordinary code-review composer for a selection requested elsewhere. */
   const openLineAnnotation = useCallback((range: SelectedLineRange) => {
     tokenAnchorRef.current = null;
     openToolbar(range, {
-      top: Math.max(80, window.innerHeight / 2 - 80),
-      left: window.innerWidth / 2,
+      top: Math.max(visibleBounds.top + 64, visibleBounds.top + visibleBounds.height / 2 - 80),
+      left: visibleBounds.left + visibleBounds.width / 2,
     });
-  }, [openToolbar]);
+  }, [openToolbar, visibleBounds]);
 
   // Handle annotation submission (create or update)
   const handleSubmitAnnotation = useCallback(() => {
     const hasComment = commentText.trim().length > 0;
-    const hasCode = suggestedCode.trim().length > 0;
+    // An open suggestion box emptied over selected lines means "remove these
+    // lines" (#4797): saved as suggestedCode '' with originalCode set.
+    const isRemoval = removingLines;
+    const hasCode = suggestedCode.trim().length > 0 || isRemoval;
     if (!toolbarState || (!hasComment && !hasCode)) return;
 
     const text = hasComment ? commentText.trim() : undefined;
-    const code = hasCode ? suggestedCode : undefined;
+    const code = hasCode ? (isRemoval ? '' : suggestedCode) : undefined;
     const original = hasCode && selectedOriginalCode ? selectedOriginalCode : undefined;
 
     if (editingAnnotationId) {
       // Edit path: pass null explicitly so a cleared label is removed from the annotation
       onEditAnnotation(editingAnnotationId, text, code, original, conventionalLabel, decorations);
     } else {
+      // The anonymous usage totals (packages/ui/utils/usageCount.ts): a new comment, and what it carries.
+      countToolbarAction('comment');
+      if (hasCode) countToolbarAction('suggestion');
+      if (conventionalLabel) countToolbarAction('conventional_label');
       const tokenSel = toolbarState.tokenSelection;
       const tokenMeta = tokenSel ? {
         charStart: tokenSel.anchor.charStart,
@@ -239,7 +274,7 @@ export function useAnnotationToolbar({ patch, filePath, isFocused, onLineSelecti
 
     clearDraft();
     resetForm();
-  }, [toolbarState, commentText, suggestedCode, selectedOriginalCode, editingAnnotationId, conventionalLabel, decorations, onAddAnnotation, onEditAnnotation, clearDraft, resetForm]);
+  }, [toolbarState, commentText, suggestedCode, removingLines, selectedOriginalCode, editingAnnotationId, conventionalLabel, decorations, onAddAnnotation, onEditAnnotation, clearDraft, resetForm]);
 
   // Start editing an existing annotation
   const startEdit = useCallback((annotation: CodeAnnotation) => {
@@ -247,24 +282,31 @@ export function useAnnotationToolbar({ patch, filePath, isFocused, onLineSelecti
     setCommentText(annotation.text || '');
     setSuggestedCode(annotation.suggestedCode || '');
     setSelectedOriginalCode(annotation.originalCode || '');
-    setShowSuggestedCode(!!annotation.suggestedCode);
+    // A removal ('') reopens its emptied box; undefined is no suggestion.
+    setShowSuggestedCode(annotation.suggestedCode !== undefined);
     setAskAIMode(false);
     setShowCodeModal(false);
-    setShowCommentModal(false);
+    setShowCommentModal(expandedComposerRequired);
     setConventionalLabel(annotation.conventionalLabel || null);
     setDecorations(annotation.decorations || []);
 
     // Position toolbar near the annotation using last known mouse position
     const mousePos = lastMousePosition.current;
+    const hasPointerPosition = mousePos.x > 0 || mousePos.y > 0;
     setToolbarState({
-      position: { top: mousePos.y + 10, left: mousePos.x },
+      position: hasPointerPosition
+        ? { top: mousePos.y + 10, left: mousePos.x }
+        : {
+            top: visibleBounds.top + visibleBounds.height / 2,
+            left: visibleBounds.left + visibleBounds.width / 2,
+          },
       range: {
         start: annotation.lineStart,
         end: annotation.lineEnd,
         side: annotation.side === 'new' ? 'additions' : 'deletions',
       },
     });
-  }, []);
+  }, [expandedComposerRequired, visibleBounds]);
 
   // Dismiss: save draft and hide toolbar
   const handleDismiss = useCallback(() => {
@@ -272,6 +314,14 @@ export function useAnnotationToolbar({ patch, filePath, isFocused, onLineSelecti
     setToolbarState(null);
     onLineSelection(null);
   }, [onLineSelection, saveDraft]);
+
+  const handleAsked = useCallback(() => {
+    formRef.current = { ...formRef.current, commentText: '' };
+    saveDraft();
+    setCommentText('');
+    setShowCommentModal(false);
+    setToolbarState(null);
+  }, [saveDraft]);
 
   // Cancel: explicit discard via X button -- clears draft and form
   const handleCancel = useCallback(() => {
@@ -285,6 +335,12 @@ export function useAnnotationToolbar({ patch, filePath, isFocused, onLineSelecti
     ref: toolbarRef,
     onDismiss: handleDismiss,
   });
+
+  useEffect(() => {
+    if (toolbarState && expandedComposerRequired && !showCodeModal) {
+      setShowCommentModal(true);
+    }
+  }, [expandedComposerRequired, showCodeModal, toolbarState]);
 
   useEffect(() => {
     const wasFocused = wasFocusedRef.current;
@@ -311,7 +367,7 @@ export function useAnnotationToolbar({ patch, filePath, isFocused, onLineSelecti
       setEditingAnnotationId(null);
       setAskAIMode(false);
       setShowCodeModal(false);
-      setShowCommentModal(false);
+      setShowCommentModal(expandedComposerRequired);
       setToolbarState({
         position: draft.position,
         range: draft.range,
@@ -326,7 +382,7 @@ export function useAnnotationToolbar({ patch, filePath, isFocused, onLineSelecti
       setSelectedOriginalCode(extractLinesFromPatch(patch, start, end, side as 'old' | 'new'));
       onLineSelection(draft.range);
     }
-  }, [filePath, isFocused, onLineSelection, patch]);
+  }, [expandedComposerRequired, filePath, isFocused, onLineSelection, patch]);
 
   // Handle single token click — opens toolbar for one token
   const handleTokenClick = useCallback((props: DiffTokenEventBaseProps, event: MouseEvent) => {
@@ -367,12 +423,15 @@ export function useAnnotationToolbar({ patch, filePath, isFocused, onLineSelecti
     showSuggestedCode,
     setShowSuggestedCode,
     selectedOriginalCode,
+    removingLines,
+    canSubmit,
     askAIMode,
     setAskAIMode,
     showCodeModal,
     setShowCodeModal,
     showCommentModal,
     setShowCommentModal,
+    expandedComposerRequired,
     modalLayout,
     setModalLayout,
     editingAnnotationId,
@@ -390,6 +449,7 @@ export function useAnnotationToolbar({ patch, filePath, isFocused, onLineSelecti
     handleSubmitAnnotation,
     handleDismiss,
     handleCancel,
+    handleAsked,
     startEdit,
   };
 }
