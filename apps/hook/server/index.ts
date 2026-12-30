@@ -620,6 +620,7 @@ const { args: rawArgs, origin: originFlag } = takeOriginFlag(process.argv.slice(
       await runInboxCoordinatorCommand(args.slice(args[1] === "coordinator" ? 2 : 1), {
         env: process.env,
         askAiChild: isAskAiChild(process.env),
+        cwd: process.env.PLANNOTATOR_CWD || process.cwd(),
         ensureRunning: () => ensureInboxRunning(coordinatorDataDir),
       }),
     );
@@ -1697,7 +1698,7 @@ if (args[0] === "sessions") {
   let rawPatch: string;
   let gitRef: string;
   let diffError: string | undefined;
-  let initialFingerprint: string | undefined;
+  let initialFingerprint: Awaited<ReturnType<typeof prepareLocalReviewDiff>>["fingerprint"];
   let initialFileIdentities: Record<string, string> | undefined;
   let gitContext: Awaited<ReturnType<typeof prepareLocalReviewDiff>>["gitContext"] | undefined;
   let prMetadata: Awaited<ReturnType<typeof fetchPR>>["metadata"] | undefined;
@@ -3040,7 +3041,7 @@ if (args[0] === "sessions") {
   let rawPatch: string;
   let gitRef: string;
   let diffError: string | undefined;
-  let initialFingerprint: string | undefined;
+  let initialFingerprint: Awaited<ReturnType<typeof prepareLocalReviewDiff>>["fingerprint"];
   let initialFileIdentities: Record<string, string> | undefined;
   let userDiffType: DiffType | WorkspaceDiffType | undefined;
   let gitContext: Awaited<ReturnType<typeof prepareLocalReviewDiff>>["gitContext"] | undefined;

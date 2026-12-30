@@ -1,5 +1,5 @@
 import type { PointerEvent } from 'react';
-import { isInboxNote, type InboxMessageWire } from '@plannotator/core/inbox-types';
+import { type InboxMessageWire } from '@plannotator/core/inbox-types';
 import { AttachmentsCount } from '../components/AttachmentTiles';
 import { MessageMenu, type CopyMenuHost } from '../components/CopyMenus';
 import { SessionEndedMark } from '../components/ReplyRoute';
@@ -12,6 +12,7 @@ import { authorMenuName } from './AuthorNameMenu';
 import { OwnStartTile, useOwnStartName } from './ownStartMark';
 import { SuperMessageMark } from '../super/rowLook';
 import { ReactFace } from '../thread/ReactStrip';
+import { HeadActsGroup, ReplyToMessage } from './HeadActsGroup';
 import type { MessageActsRef } from './messageActs';
 import './quietTop.css';
 import './headRow.css';
@@ -22,6 +23,8 @@ export type MessageHeadData = {
   phone: boolean;
   /** A phone's head, outside the coordinator's chat: no Reply arrow beside the name, it is ⋯'s first item. */
   menuReply?: boolean;
+  /** The buttons are one group before the time (headActs.css): a computer, outside the coordinator's chat. */
+  groupedActs?: boolean;
   one: boolean;
   isNew: boolean;
   revealed: boolean;
@@ -88,7 +91,7 @@ export function drawMessageHead(d: MessageHeadData) {
   const isAgent = message.author.kind === 'agent';
   const hide = one ? undefined : true;
   const quietIn = d.folder === d.home;
-  const quietTo = isAgent ? !d.ended : d.soloTo && d.tagNames === null && !message.nudge && message.board_request !== true;
+  const quietTo = isAgent ? !d.ended : d.soloTo && d.tagNames === null && !message.started && !message.nudge && message.board_request !== true;
   const countLeads = quietIn && quietTo;
   const countRepeats = countLeads && d.filesNear === true && !d.filesOpen && d.changed === 0;
   const toggle = () => acts.current.toggleMessage(message.id);
@@ -153,6 +156,7 @@ export function drawMessageHead(d: MessageHeadData) {
                         {d.tagNames}
                       </span>
                     )}
+                    {message.started && <span data-started-names="">{` · started ${message.started.map((s) => s.label.replace(/^New /, '')).join(', ')}`}</span>}
                     {!isAgent && message.nudge && (
                       // Nudge pressed on Grid's stale line (approval "inbox-agent-grid", round 4), or on the list's picks.
                       <span className="ib-m-nudge" data-grid-nudge-mark="">
@@ -175,25 +179,17 @@ export function drawMessageHead(d: MessageHeadData) {
             </>
           )}
           <span className="ib-fl-tm">
+            {d.groupedActs && <HeadActsGroup message={message} live={d.live} face={d.face} acts={acts} more={more} />}
             <Tip content={d.fullWhen}>
               <span data-full-when="">{time}</span>
             </Tip>
-            {d.live && !d.menuReply && (isAgent || (!isInboxNote(message) && !message.ack_of)) && (
-              <Tip content="Reply">
-                <button
-                  type="button"
-                  className="ib-mut"
-                  onPointerDown={() => acts.current.quoteAtPress(message.id)}
-                  onClick={() => acts.current.replyToMessage(message)}
-                  aria-label="Reply"
-                  data-message-reply={message.id}
-                >
-                  <Icon name="reply" size={15} />
-                </button>
-              </Tip>
+            {!d.groupedActs && (
+              <>
+                {!d.menuReply && <ReplyToMessage message={message} live={d.live} acts={acts} />}
+                {!d.phone && isAgent && <ReactFace messageId={message.id} face={d.face} />}
+                {more}
+              </>
             )}
-            {!d.phone && isAgent && <ReactFace messageId={message.id} face={d.face} />}
-            {more}
           </span>
         </div>
       )}

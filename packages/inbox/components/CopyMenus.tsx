@@ -10,6 +10,7 @@ import { isEditableTarget, keyTarget } from '../shortcuts/guards';
 import { useShortcutAria } from '../shortcuts/hint';
 import { copyAuthor, copyMarkdown, messageMarkdown, threadMarkdown } from '../copyMarkdown';
 import { plural, shortAgentName, whenTime } from '../format';
+import { DONE_ITEMS, type DoneAction } from '../doneMenu';
 import { Icon, type IconName } from '../icons';
 import { decisionExportUrl, threadHasQuestionCards } from '../decisionExport';
 import { canPostDecisionsOn, useThreadPulls } from '../threadPulls/ThreadPulls';
@@ -240,6 +241,7 @@ export function MessageMenu(props: {
         aria-label={`More: ${named}`}
         data-phone={phone ? '' : undefined}
         data-message-more={message.id}
+        data-tip="More"
         onClick={() => {
           setOpen(true);
           arm.arm();
@@ -258,7 +260,15 @@ export function MessageMenu(props: {
     });
   }
   const trigger = (
-    <Menu.Root open={open} onOpenChange={setOpen} modal={false}>
+    <Menu.Root
+      open={open}
+      onOpenChange={(next, { reason, event }) => {
+        // The second press of a double press does not close what the first one opened.
+        if (!next && reason === 'trigger-press' && (event as MouseEvent).detail > 1) return;
+        setOpen(next);
+      }}
+      modal={false}
+    >
       <Tip content="More">
         <Menu.Trigger
           ref={more}
@@ -267,6 +277,7 @@ export function MessageMenu(props: {
           data-open={open ? '' : undefined}
           data-phone={phone ? '' : undefined}
           data-message-more={message.id}
+          data-tip="More"
         >
           <Icon name="dots" size={16} />
         </Menu.Trigger>
@@ -335,7 +346,7 @@ export function ThreadMore(
     markRead?: () => void;
     canMarkRead?: boolean;
     markUnread?: () => void;
-    archive?: { archived: boolean; onToggle: () => void };
+    archive?: { archived: boolean; onToggle: () => void; done?: { action: DoneAction; onPick: () => void } };
     snooze?: ThreadSnoozeProps;
     /** H (Thread.tsx): each new request opens the menu at Snooze's times. */
     snoozeRequest?: number;
@@ -352,7 +363,7 @@ export function ThreadMore(
     launch?: ThreadMoreLaunch | null;
     /** Details (parts/ThreadDetails.tsx): what the thread's top no longer says, one press away above Archive. */
     details?: ThreadDetailsProps;
-    /** Search this thread, where the bar has no room for its button. */
+    /** Search this thread: the bar has no button for it. */
     find?: () => void;
     /** The coordinator keeps space for the active tab and its neighbors. */
     chatActions?: {
@@ -701,6 +712,12 @@ export function ThreadMore(
                 {archive && (
                   <>
                     <Menu.Separator className="ib-pm-sep" />
+                    {archive.done && (
+                      <Menu.Item className="ib-pmi" label={DONE_ITEMS[archive.done.action].label} onClick={archive.done.onPick} data-thread-done-item={archive.done.action}>
+                        <Icon name={DONE_ITEMS[archive.done.action].icon} size={15} />
+                        {DONE_ITEMS[archive.done.action].label}
+                      </Menu.Item>
+                    )}
                     <Menu.Item
                       className="ib-pmi"
                       label={archive.archived ? 'Unarchive thread' : 'Archive thread'}

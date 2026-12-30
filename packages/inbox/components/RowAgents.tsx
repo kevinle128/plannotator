@@ -132,6 +132,8 @@ type RowAgentsProps = {
   participants: readonly InboxParticipant[] | undefined;
   agent: RowAgent;
   tip?: boolean;
+  /** In words alone: the row leads with its project's picture. */
+  said?: boolean;
   script?: RowScript;
   lastAgent?: InboxListRow['last_agent'];
 };
@@ -155,6 +157,11 @@ const ListedRowAgents = memo(function ListedRowAgents({ labels, places, ...props
 /** Tiles drawn outside a list (a thread picker, a post's ending): they read the labels themselves. */
 function OwnRowAgents(props: RowAgentsProps) {
   return drawRowAgents(props, useSessionLabels(), useAgentPlaces());
+}
+
+/** What resting on a row's project opens (LeadLine.tsx): who is in the thread, the last to write first, and the project. */
+export function RowWhoTip(props: Pick<RowAgentsProps, 'participants' | 'agent' | 'lastAgent' | 'script'> & { project: string }) {
+  return props.script ? scriptTip(SCRIPT_AUTHOR_NAME, props.script) : <RowAgentsTip agents={tipAgents(props)} last={props.lastAgent} project={props.project} />;
 }
 
 /** The tiles' one tooltip: the agent's, or each of several, those behind "+N" too (agents/AgentTip.tsx). */
@@ -224,6 +231,7 @@ function drawRowAgentTiles(props: RowAgentsProps, labels: SessionLabels, places:
   const groups = rowAgentGroups(participants, agent, labels, !!script, lastAgent);
   const words = rowAgentWords(groups);
   const { shown, more } = rowAgentTiles(groups);
+  if (props.said) return <span className="ib-sr" role="img" aria-label={words + placesSaid(places, shown)} data-row-agents={groups.reduce((n, g) => n + g.sessions, 0)} />;
   const tiles = (
     <span className="ib-atiles" role="img" aria-label={words + placesSaid(places, shown)} data-row-agents={groups.reduce((n, g) => n + g.sessions, 0)}>
       {shown.map((g) => (

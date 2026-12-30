@@ -50,7 +50,7 @@ function Harness({ latest, shown, sort, marks, opened = [] }: World) {
   const s = useListShown({
     latest, projects: [], route: { page: 'inbox', project: null, thread: null } as Route, thread: null, threadRow: null, rowPatches: new Map(), pinPatches: new Map(),
     looking: new Set(), shown: listGroups(shown), machines, hideAway: false, openedHere: { current: new Set(opened) }, heldOpen: () => null, listSort: sort, heldRead: new Set(),
-    tags: { listTags: [], across: null, rowOf: () => undefined, showError: () => {}, showToast: () => {}, dismissToast: () => {}, refreshList: async () => {}, openTag: () => {}, tagGone: () => {} },
+    tags: { listTags: [], across: null, rowOf: () => undefined, showError: () => {}, showToast: () => {}, refreshList: async () => {}, openTag: () => {}, tagGone: () => {} },
   });
   return (
     <>
@@ -110,15 +110,17 @@ describe.skipIf(!hasDom)('the Priority view', () => {
     expect(host!.querySelector('[data-priority-list]')).not.toBeNull();
   });
 
-  test('nothing ranked: the threads that wait stay out and the view says so, filtered too', () => {
-    const world = model([row('wait', 9), row('holds', 8, 'waiting', { questions: { open: 1, picked: 0, stopped: true, holds_up: ['the deploy'] } })], []);
+  test('nothing ranked: what waits is there, unnumbered; with nothing that waits either, the view says so', () => {
+    const world = model([row('wait', 9), row('holds', 8, 'waiting', { questions: { open: 1, picked: 0, stopped: true, holds_up: ['the deploy'] } }), row('news', 7, 'quiet')], []);
     draw({ latest: world, shown: world, sort: { epoch: 1, keep: null } });
+    expect(rowIds()).toEqual(['wait', 'holds']);
+    expect(host!.querySelector('[data-priority-place]')).toBeNull();
+    const quiet = model([row('news', 7, 'quiet')], []);
+    draw({ latest: quiet, shown: quiet, sort: { epoch: 1, keep: null } });
     expect(rowIds()).toEqual([]);
     expect(host!.textContent).toContain('Nothing in Priority.');
-    act(() => writeListFilter({ ...PRIORITY, projects: ['prj_other'] }));
-    expect(host!.textContent).toContain('Nothing in Priority.');
     act(() => writeListFilter(NO_LIST_FILTER));
-    expect(rowIds()).toEqual(['wait', 'holds']);
+    expect(rowIds()).toEqual(['news']);
   });
 
   test('a ranked thread that is shipping keeps its place among the ranked', () => {
@@ -128,17 +130,19 @@ describe.skipIf(!hasDom)('the Priority view', () => {
     expect(rowIds()).toEqual(['a', 'ship', 'b']);
   });
 
-  test('a thread the person added has no reason line, unless its agent is stopped', () => {
+  test('a thread the person added says only that, unless its agent is stopped; one an agent ranked with no reason says what it asks', () => {
     const added = (id: string): InboxRankedThread => ({ ...ranked(id), why: null, urgency: null, added: T(0) });
-    const world = model([row('stopped', 9, 'waiting', { questions: { open: 1, picked: 0, stopped: true, holds_up: [], prompt: 'Approve the key?' } }), row('asks', 8), row('news', 7, 'quiet')], [added('stopped'), added('asks'), added('news')]);
+    const asking = { questions: { open: 1, picked: 0, stopped: false, holds_up: [], prompt: 'Keep the old columns?' } };
+    const world = model([row('stopped', 9, 'waiting', { questions: { open: 1, picked: 0, stopped: true, holds_up: [], prompt: 'Approve the key?' } }), row('asks', 8, 'waiting', asking), row('news', 7, 'quiet'), row('agents', 6, 'waiting', asking)], [added('stopped'), added('asks'), added('news'), { ...ranked('agents'), why: null, urgency: null }]);
     draw({ latest: world, shown: world, sort: { epoch: 1, keep: null } });
-    expect(rowIds()).toEqual(['stopped', 'asks', 'news']);
-    expect([...host!.querySelectorAll('[data-priority-reason]')].map((n) => n.textContent)).toEqual(['Stopped·Approve the key?']);
+    expect(rowIds()).toEqual(['stopped', 'asks', 'news', 'agents']);
+    expect([...host!.querySelectorAll('[data-priority-reason]')].map((n) => n.textContent)).toEqual(['Approve the key?', 'Keep the old columns?']);
+    expect([...host!.querySelectorAll('[data-priority-end]')].map((n) => n.textContent)).toEqual(['Stopped', 'You added it', 'You added it', 'Decision needed']);
   });
 
   test('a thread the person added in another window takes its place at once; one an agent ranked meanwhile waits', () => {
     const own: InboxRankedThread = { ...ranked('own'), why: null, urgency: null, added: T(0) };
-    const rows = [row('a', 9), row('b', 8), row('own', 7), row('agents', 6)];
+    const rows = [row('a', 9), row('b', 8), row('own', 7), row('agents', 6, 'quiet')];
     const shown = model(rows, [ranked('a'), ranked('b')]);
     draw({ latest: shown, shown, sort: { epoch: 1, keep: null } });
     draw({ latest: model(rows, [ranked('a'), own, ranked('b')]), shown, sort: { epoch: 1, keep: null } });

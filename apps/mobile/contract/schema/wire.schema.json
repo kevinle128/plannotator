@@ -3496,6 +3496,10 @@
           "type": "boolean",
           "const": true
         },
+        "started": {
+          "type": "boolean",
+          "const": true
+        },
         "session": {
           "type": "string"
         },
@@ -3838,20 +3842,7 @@
     "InboxDraft": {
       "type": "object",
       "properties": {
-        "v": {
-          "type": "number",
-          "const": 1
-        },
         "id": {
-          "type": "string"
-        },
-        "created_at": {
-          "type": "string"
-        },
-        "updated_at": {
-          "type": "string"
-        },
-        "body": {
           "type": "string"
         },
         "to": {
@@ -4025,17 +4016,39 @@
         },
         "start_place": {
           "$ref": "#/$defs/InboxDraftStartPlace"
+        },
+        "send": {
+          "$ref": "#/$defs/InboxDraftSend"
+        },
+        "v": {
+          "type": "number",
+          "const": 1
+        },
+        "body": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        },
+        "mentions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InboxReplyMention"
+          }
         }
       },
       "required": [
-        "v",
         "id",
-        "created_at",
-        "updated_at",
-        "body",
         "to",
         "project",
-        "files"
+        "files",
+        "v",
+        "body",
+        "created_at",
+        "updated_at"
       ],
       "additionalProperties": true,
       "x-source": "packages/core/inbox-types.ts"
@@ -4107,6 +4120,23 @@
       "required": [
         "at",
         "preview"
+      ],
+      "additionalProperties": true,
+      "x-source": "packages/core/inbox-types.ts"
+    },
+    "InboxDraftSend": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "to"
       ],
       "additionalProperties": true,
       "x-source": "packages/core/inbox-types.ts"
@@ -5047,6 +5077,13 @@
         "deleted_at": {
           "type": "string"
         },
+        "ending_at": {
+          "type": "string"
+        },
+        "stop_failed": {
+          "type": "boolean",
+          "const": true
+        },
         "from": {
           "$ref": "#/$defs/InboxLaunchFrom"
         },
@@ -5459,6 +5496,9 @@
             }
           ]
         },
+        "subject_line": {
+          "type": "string"
+        },
         "latest_command": {
           "type": "number"
         },
@@ -5566,6 +5606,22 @@
         "steps_waiting": {
           "type": "boolean",
           "const": true
+        },
+        "steps_count": {
+          "type": "object",
+          "properties": {
+            "done": {
+              "type": "number"
+            },
+            "total": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "done",
+            "total"
+          ],
+          "additionalProperties": true
         },
         "pulls": {
           "$ref": "#/$defs/InboxThreadPullsSummary"
@@ -5716,6 +5772,9 @@
                   "type": "null"
                 }
               ]
+            },
+            "session": {
+              "type": "string"
             }
           },
           "required": [
@@ -6252,6 +6311,12 @@
             "type": "string"
           }
         },
+        "stuck": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "sent_annotations": {
           "type": "number"
         },
@@ -6451,6 +6516,7 @@
             "kind": {
               "type": "string",
               "enum": [
+                "done",
                 "remind",
                 "stop",
                 "watch"
@@ -7108,6 +7174,81 @@
         },
         "launch": {
           "$ref": "#/$defs/InboxLaunchRecord"
+        },
+        "started_with": {
+          "type": "object",
+          "properties": {
+            "reply": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "own": {
+              "type": "boolean",
+              "const": true
+            },
+            "no_swarm": {
+              "type": "string",
+              "enum": [
+                "failed",
+                "too_few_agents"
+              ],
+              "x-open": true
+            }
+          },
+          "required": [
+            "reply",
+            "label"
+          ],
+          "additionalProperties": true
+        },
+        "start_run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InboxRun"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "started": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "host": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "session": {
+                "type": "string"
+              },
+              "has": {
+                "type": "boolean",
+                "const": true
+              }
+            },
+            "required": [
+              "label",
+              "host",
+              "session"
+            ],
+            "additionalProperties": true
+          }
         },
         "scheduled_run": {
           "$ref": "#/$defs/InboxScheduledRun"
@@ -8570,20 +8711,7 @@
     "InboxReplyDraft": {
       "type": "object",
       "properties": {
-        "v": {
-          "type": "number",
-          "const": 1
-        },
         "thread_id": {
-          "type": "string"
-        },
-        "body": {
-          "type": "string"
-        },
-        "created_at": {
-          "type": "string"
-        },
-        "updated_at": {
           "type": "string"
         },
         "files": {
@@ -8601,22 +8729,35 @@
         "quote": {
           "$ref": "#/$defs/InboxReplyQuote"
         },
-        "mentions": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/InboxReplyMention"
-          }
-        },
         "tags": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/InboxReplyDraftTag"
           }
+        },
+        "v": {
+          "type": "number",
+          "const": 1
+        },
+        "body": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        },
+        "mentions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InboxReplyMention"
+          }
         }
       },
       "required": [
-        "v",
         "thread_id",
+        "v",
         "body",
         "created_at",
         "updated_at"
@@ -9224,12 +9365,16 @@
             }
           ]
         },
-        "back": {
+        "marked_at": {
+          "type": "string"
+        },
+        "answer_unread": {
           "type": "boolean",
           "const": true
         },
-        "back_at": {
-          "type": "string"
+        "end_known": {
+          "type": "boolean",
+          "const": true
         }
       },
       "required": [
@@ -10507,6 +10652,10 @@
         },
         "joined": {
           "type": "boolean"
+        },
+        "not_started": {
+          "type": "boolean",
+          "const": true
         },
         "state": {
           "anyOf": [
