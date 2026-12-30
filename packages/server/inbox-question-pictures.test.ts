@@ -4,10 +4,10 @@
  *
  * What regresses if this fails: a question about a screen with nothing to look at passes in silence again; or a
  * correct card is flagged and its agent resends it (a false alarm costs more than a miss); or the resend loses a
- * pick; or a question about a look gets the "do it yourself" note.
+ * pick.
  */
 import { expect, test } from "bun:test";
-import { questionsAboutLooks, questionsWithoutPictures, questionsWithoutPicturesText } from "./inbox-question-pictures";
+import { questionsWithoutPictures, questionsWithoutPicturesText } from "./inbox-question-pictures";
 
 const SHOTS = "![New message](/shots/1-new.png)\n\n![The chat](/shots/2-chat.png)\n\n";
 
@@ -99,19 +99,4 @@ test("the hint resends only if pictures are added, naming the question at the re
   const [gap] = questionsWithoutPictures(pick(WHERE, [], [A, "- [ ] Middle", B]));
   expect(questionsWithoutPicturesText("msg_1", [gap!])).toContain(`If you add it, resend with reply_to "msg_1" and supersedes ["msg_1/${gap!.question}@0"]`);
   expect(questionsWithoutPicturesText("msg_1", [])).toBe("");
-});
-
-test("a question about how something looks is known as one, even when the screen hint misses it", () => {
-  const keys = (body: string) => questionsAboutLooks(body).length;
-  for (const prompt of [
-    "How should delayed voyages look on the Voyages page?",
-    "Which colour for the warning state?",
-    "Compact or roomy spacing for the list?",
-    WHERE,
-  ]) expect([prompt, keys(pick(prompt))]).toEqual([prompt, 1]);
-  // Pictures in the block or on a choice make it one, in any language.
-  expect(keys(pick("Welche?", [], [A, B]))).toBe(1);
-  expect(keys(pick("Passt das?", ["Shows: ![Heute](today.png)"]))).toBe(1);
-  for (const prompt of ["Should I retry the flaky test?", "Should I look into the slow build first?", "Which branch should the fix go to?"])
-    expect([prompt, keys(pick(prompt))]).toEqual([prompt, 0]);
 });

@@ -78,7 +78,8 @@ describe("every form in the topic reads as its card", () => {
     expect(versions.choices.map((c) => c.after)).toEqual([text("Sends your edits to the team and gets theirs."), text("Syncs your stuff with the team."), undefined]);
     const over = form("Versions over several places");
     expect(over.choices[0]!.places?.map((p) => p.where)).toEqual(["the button at the top right of the toolbar", "the tooltip under that button"]);
-    expect(over.choices[0]!.description).toBeUndefined();
+    // Its Where/Before/After lines are read as places, never left in the words beside the label.
+    expect(over.choices[0]!.description).toBe("both say who it is with; the button gets wider; can be changed back any time");
   });
 
   test("pictures: per choice (pick any), a clip with its caption, and the place's picture with its Source", () => {

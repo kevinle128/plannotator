@@ -23,6 +23,7 @@ import { decryptWithKey, deriveRelayKeys } from "@plannotator/core/crypto";
 import { InboxDevices } from "@plannotator/shared/inbox/devices";
 import { InboxStore } from "@plannotator/shared/inbox/store";
 import { createInboxRelay } from "./inbox-relay";
+import { holdAsAnOlderVersionDid } from "../../tests/helpers/held-message";
 import { apnsBody, inboxPushSummary, sizedPushEnvelope, type InboxPushPlaintext } from "./inbox-relay-push";
 
 const cleanup: (() => void)[] = [];
@@ -40,9 +41,11 @@ const PHONE = "dev_01M4H6G73M9H3Z32T859E72DPY";
  * `topic`: the phone's app registered its topic through relay 1.1 (the new app), as the relay's `hello` says;
  * false is a phone in use before (the app in the field today, which names none).
  */
-async function world(options: { topic?: boolean; now?: () => Date } = {}) {
+async function world(options: { topic?: boolean; now?: () => Date; left?: (dataDir: string) => void } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), "plannotator-inbox-relay-push-"));
   cleanup.push(() => rmSync(dataDir, { recursive: true, force: true }));
+  // What an earlier run left in the folder, before this one opens it.
+  options.left?.(dataDir);
   const pushes: { collapse_id: string; ciphertext: string }[] = [];
   const sockets = new Set<{ send: (text: string) => void }>();
   let rowsRead = 0;
@@ -417,27 +420,44 @@ test("a question asked after the archive line is pushed answerable; the archive-
   expect(w.store.message(first.id)!.resolved_at).not.toBeNull();
 });
 
-/** Its agent could settle it, so its alert waits (shared/inbox/do-it.ts). */
-const COULD = [":::question", "Archive the old customers?", "", "- [ ] Keep", "- [ ] Archive", "", "Recommended: Archive", ":::"].join("\n");
+/** A question whose alert an older version could hold: it stored the message as not yet alerted. */
+const HELD = [":::question", "Archive the old customers?", "", "- [ ] Keep", "- [ ] Archive", "", "Recommended: Archive", ":::"].join("\n");
 
-test("a question whose alert waits pushes nothing until it is let go, then once", async () => {
-  const w = await world();
-  const asked = w.store.sendMessage({ project_id: w.project.id, author: AGENT, body: COULD, alert_hold_ms: 60_000 }).message;
+/** A store over `dataDir` as the older run had it, and its project (the world's own name, so it is the same one). */
+function olderRun(dataDir: string) {
+  const store = InboxStore.open(dataDir);
+  return { store, project: store.ensureProject({ name: "billing-svc", root: "/work/billing-svc" }) };
+}
+
+test("a question whose alert was held pushes nothing until it is let go, then once", async () => {
+  let held = "";
+  const w = await world({
+    left: (dataDir) => {
+      const { store, project } = olderRun(dataDir);
+      held = store.sendMessage({ project_id: project.id, author: AGENT, body: HELD }).message.id;
+      holdAsAnOlderVersionDid(dataDir, held);
+    },
+  });
   expect(await w.settled()).toBe(0);
-  w.store.releaseAlert(asked.id);
+  w.store.releaseAlert(held);
   expect((await w.nextPush(0)).summary.question?.prompt).toBe("Archive the old customers?");
   expect(await w.settled()).toBe(1);
 });
 
-test("one taken back while its alert waited leaves the phone alone: no push to replace one it never got", async () => {
-  const w = await world();
-  const root = w.store.sendMessage({ project_id: w.project.id, author: AGENT, body: QUESTION("Retry a 409?") }).message;
-  await w.nextPush(0);
-  const asked = w.store.sendMessage({ project_id: w.project.id, author: AGENT, body: COULD, reply_to: root.id, alert_hold_ms: 60_000 }).message;
-  const key = `${asked.id}/${w.store.questionsOf(asked.id)[0]!.key}`;
-  w.store.sendMessage({ project_id: w.project.id, author: AGENT, body: "I archived them.", reply_to: root.id, supersedes: [key] });
-  w.store.releaseAlert(asked.id);
-  expect(await w.settled()).toBe(1);
+test("one taken back while its alert was held leaves the phone alone: no push to replace one it never got", async () => {
+  let held = "";
+  const w = await world({
+    left: (dataDir) => {
+      const { store, project } = olderRun(dataDir);
+      const root = store.sendMessage({ project_id: project.id, author: AGENT, body: "Cleaning up." }).message;
+      held = store.sendMessage({ project_id: project.id, author: AGENT, body: HELD, reply_to: root.id }).message.id;
+      const key = `${held}/${store.questionsOf(held)[0]!.key}`;
+      store.sendMessage({ project_id: project.id, author: AGENT, body: "I archived them.", reply_to: root.id, supersedes: [key] });
+      holdAsAnOlderVersionDid(dataDir, held);
+    },
+  });
+  w.store.releaseAlert(held);
+  expect(await w.settled()).toBe(0);
 });
 
 test("a failed turn in a thread still in the Done list pushes nothing; a question there always does", () => {

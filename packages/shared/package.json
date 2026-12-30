@@ -196,7 +196,6 @@
     "./inbox/thread-pane": "./inbox/thread-pane.ts",
     "./inbox/store": "./inbox/store.ts",
     "./inbox/permission-reader": "./inbox/permission-reader.ts",
-    "./inbox/do-it": "./inbox/do-it.ts",
     "./inbox/dont-ask": "./inbox/dont-ask.ts",
     "./inbox/habit": "./inbox/habit.ts",
     "./inbox/thread-agents": "./inbox/thread-agents.ts",

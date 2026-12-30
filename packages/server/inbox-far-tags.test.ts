@@ -19,6 +19,7 @@ import { createInboxFarTags, FAR_AGENT_REPLY_ROUTE, FAR_TAGGABLE_ROUTE, FAR_WAKE
 import { createInboxFarWakes, farWakeCommand } from "./inbox-far-wakes";
 import { farThreadRead } from "./inbox-mcp-far-read";
 import { farAgentReply, heldFarReplies } from "./inbox-mcp-far-reply";
+import { holdAsAnOlderVersionDid } from "../../tests/helpers/held-message";
 import type { OutboxEntry } from "./inbox-outbox";
 import type { PeerLink } from "./inbox-peer-link";
 
@@ -637,4 +638,35 @@ test("a message its thread's computer has not taken yet shows to its sender in r
   await expect(farThreadRead({ ...context, readOnMachine: async () => null }, { thread_id: MSG(0), agent_session: FAR })).rejects.toMatchObject({ code: "thread_not_found", message: expect.stringContaining(lost) });
   pending.length = 0;
   expect((await farThreadRead(context, { thread_id: MSG(0), agent_session: FAR }))!.content[0]!.text).not.toContain("Waiting for");
+});
+
+// A linked computer with the version that held alerts still says when the turn that asked ended.
+describe("`turn_ended` from a linked computer with an older version", () => {
+  const author: Extract<InboxAuthor, { kind: "agent" }> = { kind: "agent", host: "claude-code", session: FAR, name: null, machine: LAPTOP, machine_name: "Laptop" };
+  const QUESTION = ":::question\nKeep the order?\n\n- [ ] Yes\n- [ ] No\n\nRecommended: Yes\n:::";
+  const said = (messageId: string) => ({ message_id: messageId, session: FAR, turn_ended: true });
+
+  test("for a question this Inbox did not hold: ok, nothing let go and nothing written", () => {
+    const { far, store, project } = studio([]);
+    const { message } = store.sendMessage({ project_id: project.id, author, body: QUESTION });
+    const before = store.cursor();
+    expect(far.delivered(LAPTOP, said(message.id))).toEqual({ ok: true, released: false });
+    expect(store.cursor()).toBe(before);
+  });
+
+  test("for one the log still holds: let go once", () => {
+    const dir = temp("held");
+    const older = InboxStore.open(dir);
+    const project = older.ensureProject({ name: "api", root: "/work/api" });
+    const { message } = older.sendMessage({ project_id: project.id, author, body: QUESTION });
+    holdAsAnOlderVersionDid(dir, message.id);
+    const store = InboxStore.open(dir);
+    const far = createInboxFarTags({ ...studio([]).deps, store });
+    expect(store.alertHeld(message.id)).toBe(true);
+    expect(far.delivered(LAPTOP, said(message.id))).toEqual({ ok: true, released: true });
+    expect(store.alertHeld(message.id)).toBe(false);
+    const after = store.cursor();
+    expect(far.delivered(LAPTOP, said(message.id))).toEqual({ ok: true, released: false });
+    expect(store.cursor()).toBe(after);
+  });
 });

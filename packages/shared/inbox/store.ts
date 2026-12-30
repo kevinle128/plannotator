@@ -53,7 +53,6 @@ import {
 import type { InboxPictureItPage } from "@plannotator/core/picture-it-page";
 import { artifactActionsAgentText, sameArtifactAction, type ArtifactAction } from "@plannotator/core/artifact-action";
 import { withoutInboxSkillsBlock } from "@plannotator/core/skill-reference-block";
-import { inboxAlertWaits } from "./do-it";
 import { hasInboxStoreOnlyFields, inboxStoredSkips, inboxSupersedeSkipState, type InboxStoredMessage, type InboxSupersedeSkip, withoutInboxStoreOnlyFields } from "./supersede-skips";
 import { planInboxAnsweredInReply, type InboxAnsweredView } from "./answered-in-reply";
 import { composeInboxAnsweredReopenedBody, composeInboxNotMarkedBody, normalizeInboxAnsweredRequests } from "./answered-words";
@@ -359,8 +358,6 @@ export interface InboxSendInput {
    * No agent's own call sets it.
    */
   turn_error?: boolean;
-  /** Its questions may be ones its agent can settle: hold its alert this long when they all are (do-it.ts). */
-  alert_hold_ms?: number;
   /** Server only (launch's notes): `InboxMessage.machine_note`. */
   machine_note?: boolean;
   /** Server only (launch's notes, `writeLaunchNote`): one of the Inbox's own launch notes (`InboxMessage.launch_note`). */
@@ -4103,7 +4100,7 @@ export class InboxStore {
     return ids.flatMap((id) => read.get(id) ?? this.messages.get(id) ?? []);
   }
 
-  /** The message's alert waits a moment (do-it.ts): it is no news and waits on nobody yet, wherever it is read. */
+  /** An older version could hold the message's alert: while held it is no news and waits on nobody yet, wherever it is read. */
   alertHeld(id: string): boolean {
     return this.messageIndexes.heldAlerts.has(id);
   }
@@ -8377,12 +8374,6 @@ export class InboxStore {
     const doneIds = this.planDone(threadId, done, superseding, input.author);
     const answering = planInboxAnsweredInReply(this.answeredView(), threadId, answered, input.author, new Set(superseding.keys()), id, at, replyTo);
     const agentSubject = subjectCheck.subject;
-    const holdsAlert =
-      !!input.alert_hold_ms &&
-      !input.guide &&
-      actions.length === 0 &&
-      fileQuestions.length === 0 &&
-      inboxAlertWaits(parsed.map((q) => ({ key: q.key, kind: q.kind, prompt: q.prompt, stopped: q.stopped, choices: q.parsed.choices, reversible: q.parsed.reversible })));
     const message: InboxStoredMessage = {
       id,
       project_id: projectId,
@@ -8425,7 +8416,6 @@ export class InboxStore {
       ...(replyThread !== null ? { reply_thread: replyThread } : {}),
       ...(naming ? { thread_naming: naming } : {}),
       ...(skipped.length > 0 ? { supersede_skipped: skipped } : {}),
-      ...(holdsAlert ? { alert_held_until: new Date(Date.parse(at) + input.alert_hold_ms!).toISOString() } : {}),
     };
     this.appendMessage(message, at);
     for (const question of parsed) {

@@ -273,13 +273,16 @@ A refund of half a cent: which way should it go?
 
 For: msg_01Q2/q-9a1c
 
-- [ ] Always up, so the customer never loses
+You asked us to fix refunds that come out one cent off, and this rule is what the fix needs. When someone returns part of an order, the refund can end in half a cent, which can't be paid. Today the shop rounds it one way and the bank another, so the two totals differ.
+
+- [ ] Always up, so the customer never loses — customers gain up to a cent, but our books still differ from the bank's; can be changed later for new refunds
   For: Half up
-- [ ] To the nearest even cent, as the bank does
+- [ ] To the nearest even cent, as the bank does — our books match the bank's; a customer can lose half a cent; can be changed later for new refunds
   For: Half even
-- [ ] Ask the bank first
+- [ ] Ask the bank first — we learn its exact rule before we choose; refunds stay one cent off until it answers
 
 Recommended: To the nearest even cent, as the bank does
+Why: matching totals is what you asked for.
 :::
 \`\`\`
 

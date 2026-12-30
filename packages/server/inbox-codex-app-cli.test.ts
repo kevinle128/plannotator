@@ -49,7 +49,11 @@ test("Codex only in the ChatGPT app: setup finds it and connects it with the app
   const dataDir = join(fake.root, "data");
   const report = await connectInboxAgents({ dataDir, selfCommand: SELF, environment });
   expect(report.added).toContain("codex");
-  expect(fake.calls().filter((call) => call.args[0] === "mcp")).toEqual([{ name: "codex", args: ["mcp", "add", "plannotator-inbox", "--", ...SELF, "inbox", "mcp"] }]);
+  // The add, then the read of the settings back after the line that passes a Paseo agent's id on.
+  expect(fake.calls().filter((call) => call.args[0] === "mcp")).toEqual([
+    { name: "codex", args: ["mcp", "add", "plannotator-inbox", "--", ...SELF, "inbox", "mcp"] },
+    { name: "codex", args: ["mcp", "get", "plannotator-inbox"] },
+  ]);
   expect(readCodexEntry(join(fake.home, ".codex", "config.toml"))).toEqual({ kind: "ours", argv: [...SELF, "inbox", "mcp"] });
   // A `codex` on PATH is the one the person uses: it comes first.
   expect(createAgentEnvironmentFor({ platform: "darwin", homeDir: fake.home, env: fake.env }).which("codex")).toBe(join(fake.bin, "codex"));

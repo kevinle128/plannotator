@@ -95,7 +95,7 @@ import { writeUrlQr } from "@plannotator/server/qr";
 import { shellLine } from "@plannotator/inbox/harnesses";
 import { getCliVersion, hasHelpFlag } from "./cli";
 import { agyPrintRunAbove } from "./inbox-antigravity-command";
-import { inboxAntigravityStarted, inboxClaudeMcpSessionFromEnv, inboxHostSessionFromEnv, inboxPiParentReader, inboxQwenShimContext, inboxSessionProjectFromEnv, inboxT3EntryIdle, runInboxMcpShim } from "./inbox-mcp-shim";
+import { inboxAntigravityStarted, inboxClaudeMcpSessionFromEnv, inboxHostSessionFromEnv, inboxPaseoAgentFromEnv, inboxPiParentReader, inboxQwenShimContext, inboxSessionProjectFromEnv, inboxT3EntryIdle, runInboxMcpShim } from "./inbox-mcp-shim";
 import { openInboxWindowOnce } from "./inbox-mcp-first-window";
 import { runPermissionHook } from "./inbox-permission-hook";
 import { runWaitingHook } from "./inbox-waiting-hook";
@@ -948,6 +948,7 @@ export async function runInboxCommand(args: readonly string[], assets: InboxComm
       hostSession,
       antigravityStarted: inboxAntigravityStarted(hostSession, process.env),
       claude: inboxClaudeMcpSessionFromEnv(process.env),
+      paseo: inboxPaseoAgentFromEnv(process.env),
       sessionProject: inboxSessionProjectFromEnv(process.env),
       qwen: inboxQwenShimContext(process.env, homedir(), process.cwd(), process.ppid),
       piParent: inboxPiParentReader(dataDir),

@@ -47,6 +47,7 @@ export const SCHEMA_SOURCES = [
   'packages/core/inbox-open-in.ts',
   'packages/core/inbox-orca.ts',
   'packages/core/inbox-own-start.ts',
+  'packages/core/inbox-paseo.ts',
   'packages/core/inbox-permission.ts',
   'packages/core/inbox-person-send.ts',
   'packages/core/inbox-pull-handoff.ts',

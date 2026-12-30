@@ -21,7 +21,7 @@ export { APNS_BODY_LIMIT, apnsBody, type InboxPushAction, type InboxPushKind, ty
 /** Sections whose rows hold up an agent's work. */
 const HOLDS_UP = new Set(["stopped", "holding"]);
 
-/** A push went out for `asked` before `by` was written: one whose alert was still held has no notice to replace (do-it.ts). */
+/** A push went out for `asked` before `by` was written: one whose alert an older version still held has no notice to replace. */
 function wasAlerted(store: InboxStore, asked: string, by: string): boolean {
   const message = store.message(asked);
   return !!message && !message.alert_held_until && (message.alerted?.seq ?? 0) < (store.messageCursor(by) ?? 0);
@@ -52,7 +52,7 @@ export function inboxPushSummary(
     subject: "",
     project: "",
     agent: "",
-    // One whose alert waited (do-it.ts) may have lost its questions since: it pushes for those still open.
+    // One whose alert an older version held may have lost its questions since: it pushes for those still open.
     questions: store.questionsOf(messageId).filter((q) => !message.alerted || q.state === "open"),
     permission: isInboxPermissionSession(message.author.session),
     turn_error: message.turn_error === true && message.resolved_at === null,

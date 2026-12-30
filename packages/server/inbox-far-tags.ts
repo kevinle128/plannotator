@@ -15,7 +15,7 @@
  *   this Inbox would hand that session if it polled here. Asleep: it waits there, and goes when the computer is back.
  * - Its answer: `POST agent-reply` from a computer writes as one of that computer's sessions only: one this thread
  *   names on that computer (`InboxStore.farSessions`). `POST far-delivered` records that session's delivery, or says its
- *   turn ended, which lets the alert of the question it asked here go (inbox-alert-hold.ts).
+ *   turn ended, which a computer with an older version says to let go of an alert it could hold for that session.
  */
 
 import type { InboxMessage } from "@plannotator/core/inbox-types";

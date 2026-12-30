@@ -317,7 +317,7 @@ export const INBOX_SESSION_THREADS_CHANNEL = "Their decisions stay in these thre
 
 /** When to use the Inbox. Fixed text: the agent tool's lead and the Inbox's server instructions carry it whole. */
 export const INBOX_USE_RULE =
-  "Use it for a decision truly theirs (taste, intent, money, risk, no way back: a :::question block), finished long work (short, pictures inline, files attached), or when they ask. If you can undo it, decide it yourself and say so in a line."
+  "Use it for a decision truly theirs (taste, intent, money, risk, no way back: a :::question block), finished long work (short, pictures inline, files attached), or when they ask. Technical decisions are theirs too, also when you can undo them."
 
 /**
  * Separate work, separate threads (the owner, 2026-10-29: an agent given new
@@ -369,7 +369,7 @@ export function inboxFollowThroughRule(steps: boolean): string {
  * note, every `/plannotator-inbox` briefing, the skill; INBOX_PROACTIVE_RULE says it in full on send_message's `body`.
  */
 export const INBOX_DECIDE_RULE =
-  "When your recommendation is clear and can be undone, act on it and say so in a line that starts `Decided:`. Ask what turns on their taste, intent, money or risk, what is sent or published in their name, and what can't be undone; never ask whether to merge or ship what they approved. Say which request of theirs a question comes from; if there is none, don't ask unless money, data or something permanent is at risk. Say in one line what you left undone."
+  "Every technical decision is theirs: ask before you do the work that depends on it, with your recommendation, even when it is clear and can be undone. Ask too what turns on their taste, intent, money or risk, what is sent or published in their name, and what can't be undone. Decide alone only details inside work they approved, such as names and helpers in the code, and never ask whether to merge or ship what they approved. Say which request of theirs a question comes from. Say in one line what you left undone."
 
 /** A subagent's results go to the agent that started it, not to the person. Fixed text. */
 export const INBOX_SUBAGENT_RULE = "If another agent started you, report to it instead."
@@ -693,7 +693,7 @@ export const INBOX_REREAD_RULE = 'Reread the body once before you send; check ea
  * Not in core's QUESTION_AUTHORING_GUIDE: send_message's MCP description carries the guide, and Claude Code's
  * 2,048-character cut would drop its `- [x]` rule; --help and llms.txt carry it after the guide.
  */
-export const INBOX_ASK_RECOGNISE_RULE = 'Ask only about things the person would recognise from using the product; decide the rest and say so in a `Decided:` line.'
+export const INBOX_ASK_RECOGNISE_RULE = 'Put each question in terms the person would recognise from using the product, also when the decision is technical.'
 
 /**
  * A question that goes against an earlier decision says so (the understanding brief, 2026-12-15: from the card alone 0 of
@@ -707,7 +707,7 @@ export const INBOX_EARLIER_DECISION_RULE = 'When a choice goes against something
  * wherever that rule rides (the MCP `body`, --help, llms.txt). The owner's pick "One short sentence", approved
  * 2026-12-09 (Inbox thread "Questions I shouldn't have to answer").
  */
-export const INBOX_PROACTIVE_RULE = "The person gives the intent and you carry it out. When your recommendation is clear and can be undone, do it and say so in a line of its own: `Decided: <what you chose, and how it can be undone>`. One line, once, per choice the person could have wanted to make, never for progress or how the code works; the Inbox keeps these lines where they can look them up. Ask what turns on their taste, intent, money or risk, what is sent or published in their name, and what can't be undone, even when you have a recommendation. Never ask whether to merge or ship what they approved, whether you understood them, or whether a line of wording you can change later is right. A question names the request of theirs it comes from, in their words, linked when it is in the Inbox (`[your message](#thread=<id>&msg=<id>)`). What you or another agent proposed is not their request. With no request to name, don't ask: decide it, or leave it and say in one line what you left. Still ask when money, data or something that can't be undone is at risk."
+export const INBOX_PROACTIVE_RULE = "The person gives the intent and makes the technical decisions; you carry them out. Ask before the work that depends on a decision starts: a design, a library, a data format, a setting, a change in what a program does. Give your recommendation, and ask even when it is clear and can be undone. Send decisions that belong together as one list. Decide alone only details inside work they approved, such as names and helpers in the code. When you had to choose something they could have wanted to choose, say so in a line of its own: `Decided: <what you chose, and how it can be undone>`; the Inbox keeps these lines where they can look them up. Ask too what turns on their taste, intent, money or risk, what is sent or published in their name, and what can't be undone. Never ask whether to merge or ship what they approved, or whether you understood them. A question names the request of theirs it comes from, in their words, linked when it is in the Inbox (`[your message](#thread=<id>&msg=<id>)`). What you or another agent proposed is not their request. With no request to name, leave it and say in one line what you left, or ask when the work can't go on without it."
 
 /**
  * Closing out threads whose questions moved (the owner, 2026-11-20: "if it combines any previous threads, then it
@@ -816,6 +816,13 @@ export const INBOX_DELEGATED_OPTIONS_RULE =
   'When another agent designs the options for you, ask it for, per option: a label, one screenshot, one HTML file that shows only that option, what it means, pros and cons; when it returns a report, send its options as one question as above, not the report.'
 
 /**
+ * What every question block tells the person: core's QUESTION_CONTEXT_RULE word for word (this section imports
+ * nothing). tests/inbox-guidance-parity.test.ts keeps the two equal.
+ */
+export const INBOX_QUESTION_CONTEXT_RULE =
+  'The block must be clear on its own to someone who did not follow the work. In plain words, in their language, with no jargon or internal names, it says: (1) what the work is and why you ask now; (2) how it is today, each technical term explained; (3) for each choice, leaving things as they are included: what they get, what it costs or risks, and whether it can be undone; (4) what you recommend and why. Put this in the block, not only in the message around it. Length follows from these four points; no padding.'
+
+/**
  * Question cards (the owner, 2026-12-17: "I'm sick and tired of reviewing question cards that do not have the context
  * in them"): whether to ask at all, and a card that starts over for someone who has forgotten the work, one per message.
  * Every other line a card can carry is in `plannotator inbox --help questions`. The first part of send_message's `body`
@@ -823,26 +830,29 @@ export const INBOX_DELEGATED_OPTIONS_RULE =
  * first card: test a change there.
  */
 export const INBOX_CARD_GUIDE = [
-  "Ask only what is theirs to decide: taste, intent, money, risk, anything in their name or that can't be undone. Decide the rest and say so in one line: `Decided: <what, and how to undo it>`. Never ask whether to merge or ship what they approved, or whether you understood them.",
+  "Ask what is theirs to decide: every technical decision, taste, intent, money, risk, anything in their name or that can't be undone. Decide alone only details inside work they approved; when they could have wanted to choose, say so in one line: `Decided: <what, and how to undo it>`. Never ask whether to merge or ship what they approved, or whether you understood them.",
   "",
-  "One decision per card, one card per message: two decisions are two messages. The card is shown alone, on a phone, to someone who has forgotten this work, even if they answered you an hour ago and use your nicknames themselves. So every card starts over, in plain sentences without headings: the thing asked about, where it is in the product and what it does today; the request that started the work, quoted and linked (not their latest reply, not a coordinator's words; read the thread if you don't have it); what each choice changes for the people who use the product, and what it undoes of something they decided. Asking to run something? Show the exact command. If it can be seen, show a picture of today and one in every choice; take the missing ones.",
+  "One decision per card, one card per message: two decisions are two messages. The card is shown alone, on a phone, to someone who has forgotten this work, even if they answered you an hour ago and use your nicknames themselves. So every card starts over, in plain sentences without headings.",
   "",
-  "Keep it under about 120 words before the choices: cut what doesn't change the choice, never what they'd have forgotten.",
+  INBOX_QUESTION_CONTEXT_RULE,
+  "",
+  "For (1), quote and link the request that started the work (not their latest reply, not a coordinator's words; read the thread if you don't have it). For (2), say where the thing is in the product. For (3), say what a choice changes for the people who use the product, and what it undoes of something they decided. Asking to run something? Show the exact command. If it can be seen, show a picture of today and one in every choice; take the missing ones.",
   "",
   "Then reread the block. Each nickname, code, #number, \"above\", \"same as\" or \"those …\" becomes what it stands for.",
   "",
   ":::question",
-  "When should the email telling fern-api customers that v1 ends on March 1 go out?",
+  "When should the email go out that tells customers version 1 of our API ends on March 1?",
   "",
-  "Today v1 customers learn of the end only from the docs page. You asked to \"give people a clear date\" ([your message](#thread=t_1&msg=m_1)), so an email goes from your address to the 1,240 accounts that used v1 this month. The migration guide it links to is half written.",
+  "You asked to \"give people a clear date\" ([your message](#thread=t_1&msg=m_1)), and the email is written and waits for a send date. The API is how customers' own programs talk to our service; after March 1, programs still on version 1 stop working. Today only a page in our docs says so. The email goes from your address to the 1,240 accounts that used version 1 this month, and links to a guide on how to move, which is half written until Friday.",
   "",
   "Stakes: an email can't be unsent.",
   "",
-  "- [ ] Now — 10 weeks' notice, but its guide link is a stub until Friday",
-  "- [ ] Friday — 9 weeks' notice, and the link works",
+  "- [ ] Now — 10 weeks' notice, but the guide it links to is unfinished until Friday; can't be unsent",
+  "- [ ] Friday — 9 weeks' notice, and the guide is complete; you can still stop it before then",
+  "- [ ] Send none, as today — nothing to do, but most customers find out when their programs stop; you can send it later",
   "",
   "Recommended: Friday",
-  "Why: a week less notice costs little; a dead link costs trust.",
+  "Why: a week less notice costs little; an unfinished guide costs trust.",
   ":::",
   "",
   "Pictures: `Shows: ![Today](path) <what to look at>`; in a choice, `- [ ] A · Label — ![Label](path) what changes`. When true: `Holds up: <work that waits>`, `Stopped: <why you can't go on>`. `:::question-multi` takes several picks, `:::question-text` free text. Choices stay in their natural order, the recommended one never moved first; never add an Other choice. More lines (Pros/Cons, Before/After, Details, tables, Replaces): `plannotator inbox --help questions` (MCP: `inbox_help`, topic `questions`).",
@@ -2157,7 +2167,7 @@ export function inboxHandedAwayLine(to: string): string {
  * Every name in core's INBOX_HOST_NAMES must be here (this contract may not
  * import it); `connection-tags.test.ts` fails when one is missing.
  */
-export const INBOX_WAKE_AGENT_NAMES: readonly string[] = ['Claude Code', 'Pi', 'Oh My Pi', 'OpenCode', 'Codex', 'Cursor', 'Grok Build', 'Qwen Code', 'DeepSeek Harness', 'T3 Code', 'Antigravity', 'Cline', 'Muse Code', 'Vibe', 'OpenClaw', 'Hermes Agent', 'Amp', 'Orca', 'Cloud agent', 'Claude Code routine', 'Grok Bot', 'Muse by Meta', 'Hermes Agent server', 'OpenClaw server', 'ChatGPT dot', 'Devin', 'Conductor', 'Kiro', 'Copilot CLI', 'Devin CLI', 'Droid', 'Capy', 'Manus']
+export const INBOX_WAKE_AGENT_NAMES: readonly string[] = ['Claude Code', 'Pi', 'Oh My Pi', 'OpenCode', 'Codex', 'Cursor', 'Grok Build', 'Qwen Code', 'DeepSeek Harness', 'T3 Code', 'Antigravity', 'Cline', 'Muse Code', 'Vibe', 'OpenClaw', 'Hermes Agent', 'Amp', 'Orca', 'Cloud agent', 'Claude Code routine', 'Grok Bot', 'Muse by Meta', 'Hermes Agent server', 'OpenClaw server', 'ChatGPT dot', 'Devin', 'Conductor', 'Kiro', 'Copilot CLI', 'Devin CLI', 'Droid', 'Capy', 'Manus', 'Paseo']
 
 /** An agent name a wake line carries: one of INBOX_WAKE_AGENT_NAMES (spacing folded), else '' (the caller says "another agent"). */
 function wakeName(value: unknown): string {

@@ -38,6 +38,7 @@
  * start. A workspace the Inbox did not make is never asked about, never stopped and never archived.
  */
 
+import { INBOX_QUESTION_CONTEXT_RULE } from "@plannotator/shared/inbox/connection";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { INBOX_CONDUCTOR_AGENTS, INBOX_CONDUCTOR_HOST, INBOX_CONDUCTOR_NAME, INBOX_HOST_NAMES, inboxConductorModelOf, isInboxConductorAgent, type InboxConductorAgent, type InboxLaunchRecord, type InboxMessage } from "@plannotator/core/inbox-types";
@@ -74,7 +75,8 @@ export function conductorFirstWords(text: string, patch: { path: string; files: 
     text,
     "---",
     "From the Plannotator Inbox, where the person reads this conversation. The last thing you write in a turn is what they read there. To ask them to choose, end your turn with a block like this one, and they answer it with a click:",
-    ":::question\nWhich one should it be?\n\n- [ ] The first choice\n- [ ] The second choice\n:::",
+    ":::question\nWhich one should it be?\n\n<What the work is and why you ask now. How it is today.>\n\n- [ ] The first choice — <what they get, what it costs or risks, whether it can be undone>\n- [ ] Leave it as it is — <the same>\n\nRecommended: The first choice\nWhy: <your reason>\n:::",
+    INBOX_QUESTION_CONTEXT_RULE,
     ...(patch ? [`The person has changes on their computer that are not on GitHub yet (${patch.files} ${patch.files === 1 ? "file" : "files"}). They are in ${patch.path}. Apply them before you start, with \`git apply --3way\`. It is their own unfinished work: build on it and do not undo it.`] : []),
   ].join("\n\n");
 }

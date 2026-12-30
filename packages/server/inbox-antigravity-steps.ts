@@ -4,7 +4,7 @@
  *
  * Antigravity never polls, so it cannot be told `steps_wanted` as a Claude Code session is. The Inbox says it with a
  * file instead: `inbox/antigravity/steps/<conversation>`, there only while some window shows a thread whose agent the
- * conversation is, or a question it asked waits to alert until its turn ends (inbox-alert-hold.ts) (`want`). A hook finds none and exits at once; finding it, it sends its step
+ * conversation is (`want`). A hook finds none and exits at once; finding it, it sends its step
  * (`InboxAntigravityHookFact`), and one that arrives once the file is gone is dropped here.
  *
  * Its turn is what its hooks say: the first one heard opens it, a Stop with nothing left running ends it. Nothing is
@@ -28,8 +28,6 @@ export interface AntigravityStepsDeps {
   moved(): void;
   /** Its steps, in the Claude Code plugin's shape (`InboxBridgeStep`). */
   take(conversation: string, events: unknown[]): void;
-  /** Its turn ended. */
-  ended(conversation: string): void;
 }
 
 export function createAntigravitySteps(deps: AntigravityStepsDeps) {
@@ -85,8 +83,7 @@ export function createAntigravitySteps(deps: AntigravityStepsDeps) {
           Object.assign(turn, { busySince: null, idleSince: deps.now() });
           deps.moved();
         }
-        // Said even when no earlier hook was heard: it may be wanted only since the turn's last call.
-        return deps.ended(fact.conversation);
+        return;
       }
       if (turn.busySince === null) {
         Object.assign(turn, { busySince: deps.now(), idleSince: null });

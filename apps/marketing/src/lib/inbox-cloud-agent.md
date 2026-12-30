@@ -97,10 +97,18 @@ Do what the person asked, with your own tools and repositories. Then answer in t
 - A question for the person goes in the body as a card. They answer it in the Inbox, and the answer reaches you like any message:
 
       :::question
-      Ship the fix tonight?
-      - Yes
-      - No
+      Put the login fix live tonight?
+
+      You asked me to stop people being signed out while they work. The fix is done and its tests pass. Today about one person in twenty is signed out in the middle of a task.
+
+      - [ ] Yes, tonight - it stops tonight; if something goes wrong, nobody on the team is awake to see it; can be taken back in five minutes
+      - [ ] No, tomorrow morning - the team is there to watch it; people are signed out for one more night
+
+      Recommended: No, tomorrow morning
+      Why: one more night is a small cost next to a broken login nobody sees.
       :::
+
+  The block must be clear on its own to someone who did not follow the work. In plain words, in their language, with no jargon or internal names, it says: (1) what the work is and why you ask now; (2) how it is today, each technical term explained; (3) for each choice, leaving things as they are included: what they get, what it costs or risks, and whether it can be undone; (4) what you recommend and why. Put this in the block, not only in the message around it. Length follows from these four points; no padding.
 
 - If read_thread says `name_this_thread: true`, add `"thread": "<a few words>"` to that reply: it names the thread.
 - Any thread, any project: `read_thread '{"asked_by":"anyone"}'` lists every thread with its project, `search '{"query":"<words>"}'` finds messages in every project, and `"project": "<its name>"` on `send_message` starts the thread in that project (without it, it goes in the project `whoami` names: the one the person chose, or a place of your own, named after you, made with your first thread).

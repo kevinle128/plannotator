@@ -18,6 +18,7 @@ import { INBOX_SERVER_SESSION_MISMATCH_ERROR } from "@plannotator/core/server-se
 import { parseInboxQuestionBlocks } from "@plannotator/core/inbox-questions";
 import { INBOX_AGENT_FIELD_DESCRIPTIONS, INBOX_REF_LINK_RULE, inboxAgentTool, inboxToolsWithoutStyle, parseInboxToolList } from "@plannotator/shared/inbox/connection";
 import { INBOX_QUESTIONS_HELP } from "../../apps/hook/server/inbox-help-questions";
+import { QUESTION_CONTEXT_RULE } from "@plannotator/core/question-block";
 import { INBOX_DEFAULT_SERVED_TOOLS, INBOX_MCP_INSTRUCTIONS, INBOX_SERVED_TOOLS, INBOX_STOP_EXAMPLE, SEND_BODY_DESCRIPTION } from "./inbox-mcp";
 import { INBOX_FORBIDDEN_PORT, startInboxServer, type InboxServer } from "./inbox";
 import { FAVICON_ICO_BYTES, FAVICON_PNG_BYTES } from "@plannotator/shared/favicon";
@@ -486,7 +487,7 @@ describe("send_message's body teaches the Inbox-only Stopped / Holds up lines", 
     expect(question!.prompt).toBe("Which database password should I use for staging?");
     expect(question!.stopped).toBe("can't run the migration without it");
     expect(question!.holds_up).toEqual(["staging deploy", "release notes"]);
-    expect(question!.parsed.choices.map((choice) => choice.label)).toEqual(['The one in 1Password "staging-db"', "Make a new one"]);
+    expect(question!.parsed.choices.map((choice) => choice.label)).toEqual(['The one in 1Password "staging-db"', "Make a new one", "Leave staging as it is"]);
   });
 
   test("it states the bare-negative rule the parser applies", () => {
@@ -526,15 +527,13 @@ describe("questions end to end: MCP send, window picks and Send, agent reads", (
     // Claude Code hands a model an MCP description up to its first 2,048
     // characters ("… [truncated]" after). The question guide is longer than
     // that by itself, so what must survive the cut is pinned: the syntax, the
-    // context rules (what to give a reader who switches in cold, images and
-    // linked files), the rules on what to ask, and the `- [x]` settled rule
+    // context rule whole (what the block tells a reader who did not follow the
+    // work; images and linked files), the rules on what to ask, and the `- [x]` settled rule
     // whole.
     const sendDescription = tools.tools.find((t) => t.name === "send_message")!.description!;
     const reachesModel = sendDescription.slice(0, 2048 - "… [truncated]".length);
     expect(reachesModel).toContain(":::question-text");
-    expect(reachesModel).toContain("does not know what you know");
-    expect(reachesModel).toContain("without opening anything else");
-    expect(reachesModel).toContain("no jargon");
+    expect(reachesModel).toContain(QUESTION_CONTEXT_RULE);
     expect(reachesModel).toContain("`![alt](path)`");
     expect(reachesModel).toContain("`[the mock](mock.html)`");
     expect(reachesModel).toContain("Do not ask rhetorical questions or questions the codebase answers.");
@@ -556,7 +555,7 @@ describe("questions end to end: MCP send, window picks and Send, agent reads", (
     for (const part of [":::question-multi", ":::question-text", "`Stopped: <", "`Holds up: <", "`Shows: ![", "Recommended:", "`Decided: <"]) expect(agentBody).toContain(part);
     const [example] = parseInboxQuestionBlocks(agentBody);
     expect(example).toMatchObject({ stopped: null, holds_up: [] });
-    expect(example!.parsed.choices.map((choice) => choice.recommended)).toEqual([false, true]);
+    expect(example!.parsed.choices.map((choice) => choice.recommended)).toEqual([false, true, false]);
     expect(agentTool.description).toContain("plannotator inbox --help");
     expect(agentTool.description.length).toBeLessThan(2048);
     // Where a ref links (a bare #104 meant for another repo once linked into the thread's project):

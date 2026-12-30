@@ -3002,6 +3002,15 @@ export const buildQuestionAnswerAnnotation = (
 // ───────────────────────── Authoring guide ─────────────────────────
 
 /**
+ * What every question block tells the person, on every surface that teaches the block: the guide below, the PFM
+ * reminder, and send_message's `body` with its help (packages/shared/inbox/connection.ts holds the same words, since the
+ * Claude Code mod's copy of it can import nothing; tests/inbox-guidance-parity.test.ts keeps them equal). It sets no
+ * length: with "one to three short sentences" here, people got questions they could not answer without asking back.
+ */
+export const QUESTION_CONTEXT_RULE =
+  "The block must be clear on its own to someone who did not follow the work. In plain words, in their language, with no jargon or internal names, it says: (1) what the work is and why you ask now; (2) how it is today, each technical term explained; (3) for each choice, leaving things as they are included: what they get, what it costs or risks, and whether it can be undone; (4) what you recommend and why. Put this in the block, not only in the message around it. Length follows from these four points; no padding.";
+
+/**
  * The syntax reference as one string, for a host's agent prompts. Plannotator
  * writes its own skill text from this same source. The "In the Inbox: Asking about a screen" line is INBOX_SCREEN_RULE
  * (packages/shared/inbox/connection.ts) word for word. It stands after the `- [x]` line on purpose: Claude Code may cut
@@ -3009,34 +3018,32 @@ export const buildQuestionAnswerAnnotation = (
  */
 export const QUESTION_AUTHORING_GUIDE = `## Asking the reviewer questions
 
-Ask what only the reviewer can decide as a question block. Answers come back at the top of their feedback ("Answers to your questions", then "Unanswered").
+Ask what only the reviewer can decide as a question block.
 
 \`\`\`markdown
 :::question
-Where should we keep the edit that loses a sync conflict?
+When two phones edit one note offline, what happens to the edit that loses?
 
-When two devices edit one note offline, the later save wins and the other is lost. Local storage keeps it with no server work.
+You asked for offline notes; this is the last choice before they ship. Today the later save wins and the other text is lost.
 
-- [ ] Nowhere — silent loss, as today
-- [ ] Local only, purged after 30 days — cheap
-- [ ] Server-side per user — survives reinstall, needs a retention policy
+- [ ] Leave it — nothing to build; lost text never comes back
+- [ ] Keep it on the phone for 30 days — they can restore it; a reinstall wipes it; easy to drop later
+- [ ] Keep it on our server — survives a reinstall; we hold more private text; can be deleted later
 
-Recommended: Local only, purged after 30 days
+Recommended: Keep it on the phone for 30 days
+Why: it saves the text with no server work.
 :::
 \`\`\`
 
-- \`:::question\` picks one choice, \`:::question-multi\` any number, \`:::question-text\` free text (so does a block with no choices).
-- The first line is the question; the lines after it are context. Never send a bare question: the reviewer switches in cold, thinks at the level of the product, and does not know what you know.
-  - Say what the choice affects, what you know or tried, and why you recommend it, so they can decide without opening anything else.
-  - Be terse: one to three short sentences, plain words, no jargon or internal names.
-  - Add a screenshot (\`![alt](path)\`) for anything visual.
-  - Link a file that shows it better (a plan, a mock): \`[the mock](mock.html)\`. In the Inbox, attach it too; the link opens it beside the thread.
-- Choices: \`- [ ] label\`, optionally \`- [ ] label — why\`, in natural order. The reviewer can also answer "Other", add a note, or skip.
-- \`Recommended: <label>\` marks yours (\`A, B and C\` on \`:::question-multi\`); other text is one more answer, tagged Recommended. Never move yours first.
+- \`:::question\` picks one choice, \`:::question-multi\` any number, \`:::question-text\` free text.
+- The first line is the question; the rest is context. ${QUESTION_CONTEXT_RULE}
+- Add a screenshot (\`![alt](path)\`) for anything visual; link a file that shows it better (\`[the mock](mock.html)\`).
+- Choices: \`- [ ] label — what it means\`, in natural order.
+- \`Recommended: <label>\` marks yours (\`A, B and C\` on \`:::question-multi\`), \`Why:\` your reason. Never move yours first.
 - Ask only what you cannot decide alone, about 8 a round. Do not ask rhetorical questions or questions the codebase answers.
 - \`- [x]\` marks a settled choice. On resubmit, check the chosen answer, or drop the block and state the decision in prose.
-- Leave blank lines between the parts so the block reads well on GitHub.
-- Each answer comes back under its question (\`### Q2. <question> (line N)\`) as \`Answer: <choice>\`, marked \`(your recommendation)\` when the reviewer took yours, or as \`Other: …\`, free text in a quote, or \`Skipped\`, plus any \`Note:\`. A question you marked \`- [x]\` is settled and only comes back if the reviewer changed it or added a note.
+- Leave blank lines between the parts so the block reads well on GitHub. A file you link in the Inbox, attach too: the link opens it beside the thread. A block with no choices takes free text. The reviewer can also answer "Other", add a note, or skip. A \`Recommended:\` text that names no choice is one more answer, tagged Recommended.
+- Answers come back at the top of their feedback ("Answers to your questions", then "Unanswered"). Each comes back under its question (\`### Q2. <question> (line N)\`) as \`Answer: <choice>\`, marked \`(your recommendation)\` when the reviewer took yours, or as \`Other: …\`, free text in a quote, or \`Skipped\`, plus any \`Note:\`. A question you marked \`- [x]\` is settled and only comes back if the reviewer changed it or added a note.
 - In the Inbox: Asking about a screen? Put its pictures inside \`:::question\`: each look to pick is a picture choice, \`- [ ] A · Label — ![Label](path) what changes\`, with today's screen at most once, as its own choice when keeping it is an option, else as \`Shows: ![Today](path)\`. Only one small change asked yes or no uses \`Where:\` in words with \`Before: ![Old](path)\` and \`After: ![New](path)\` per changed place, never above several choices.
 - In the Inbox, withdraw your own questions that are still open (read_thread state \`open\`) as the thread moves on: when a newer message replaces them, makes them moot or follows up on them, name them in \`supersedes\` (or a \`Replaces:\` line) so they stop keeping the thread at the top of the person's list. One the person has picked on is refused: reply instead, or use the \`@<n>\` id the refusal gives when your work changed the question.
 `;

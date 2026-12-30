@@ -18,7 +18,8 @@
  *    Code's tag, T3 Code's thread, Pi's and Codex's variables, Qwen's,
  *    DeepSeek Harness's). A T3 thread beside Claude's own CLAUDECODE is that
  *    thread: T3 runs Claude through the Agent SDK, where the mod and its tag
- *    are off. Beside anything else it is ambiguous, as below.
+ *    are off. Beside anything else it is ambiguous, as below. A Claude Code or
+ *    Codex shell in Paseo is its Paseo agent (`PASEO_AGENT_ID`).
  *  - Else Antigravity's conversation, in a shell with no other agent's session
  *    or marker (`inboxShellSessionFromEnv`).
  *  - Else none, as a raw MCP client: not a fresh id per process, which would
@@ -50,7 +51,7 @@ import { INBOX_SPACE_TOOLS } from "@plannotator/shared/inbox/spaces/tools";
 import { planAgentBodyPictures } from "@plannotator/shared/inbox/agent-pictures";
 import { decodeInboxAgentPairing, INBOX_AGENT_CALL_ACTIONS, INBOX_AGENT_FETCH_FILE, INBOX_AGENT_ROUTE, INBOX_AGENT_UPLOAD_FINISH, INBOX_AGENT_UPLOAD_PIECE, type InboxAgentPairing } from "@plannotator/shared/inbox/agent-pairing";
 import { callInboxThroughRelay, inboxAgentSignalUrl, type InboxAgentRelayOutcome } from "@plannotator/shared/inbox/agent-relay-client";
-import { INBOX_ANTIGRAVITY_HOST, INBOX_ANTIGRAVITY_SESSION_ENV, INBOX_HOST_NAMES, INBOX_QWEN_SESSION_ENV, INBOX_T3_HOST, INBOX_T3_THREAD_ENV, INBOX_VIBE_HOST, INBOX_VIBE_NAME, INBOX_VIBE_SESSION_ENV, inboxTidyMcpLine, parseInboxSessionRef, type InboxTidyMark } from "@plannotator/core/inbox-types";
+import { INBOX_ANTIGRAVITY_HOST, INBOX_ANTIGRAVITY_SESSION_ENV, INBOX_CODEX_HOST, INBOX_HOST_NAMES, INBOX_PASEO_AGENT_ENV, INBOX_PASEO_HOST, INBOX_QWEN_SESSION_ENV, INBOX_T3_HOST, INBOX_T3_THREAD_ENV, INBOX_VIBE_HOST, INBOX_VIBE_NAME, INBOX_VIBE_SESSION_ENV, inboxTidyMcpLine, parseInboxSessionRef, type InboxTidyMark } from "@plannotator/core/inbox-types";
 import { INBOX_MAX_REQUEST_BYTES, INBOX_OFF_TOOL_TEXT, INBOX_PEEK_META_KEY, inboxKeyedCall, inboxNoAnswerText, inboxOffRefuses, inboxRequestTooLargeMessage, inboxToolCallParams, mcpAnswerOfResponse } from "@plannotator/shared/inbox/connection";
 import { isInboxSessionOffOnFile } from "@plannotator/shared/inbox/session-off-file";
 import { inboxEnsureFailedWords, type InboxRegistryEntry } from "@plannotator/shared/inbox/registry";
@@ -148,7 +149,15 @@ export function inboxCallerOf(flag: string | null, env: Record<string, string | 
       variables.push("ANTIGRAVITY_CONVERSATION_ID");
     }
   }
-  const sessionless = SESSIONLESS_HOSTS.filter(({ variable, host }) => env[variable] && !named.some((other) => other.host === host)).filter(
+  // A Claude Code or Codex shell in Paseo is the Paseo agent (`inboxHostSessionFromEnv`): in place of the Codex
+  // thread it names, and Claude Code's marker is its own.
+  const whole = inboxHostSessionFromEnv(env);
+  const inPaseo = whole?.host === INBOX_PASEO_HOST && named.every((other) => other.host === INBOX_PASEO_HOST || other.host === INBOX_CODEX_HOST);
+  if (inPaseo) {
+    named.splice(0, named.length, whole!);
+    variables.splice(0, variables.length, INBOX_PASEO_AGENT_ENV);
+  }
+  const sessionless = SESSIONLESS_HOSTS.filter(({ variable, host }) => env[variable] && !inPaseo && !named.some((other) => other.host === host)).filter(
     (entry, index, all) => all.findIndex((other) => (other.host ?? other.name) === (entry.host ?? entry.name)) === index,
   );
   if (flag !== null) {
@@ -156,7 +165,8 @@ export function inboxCallerOf(flag: string | null, env: Record<string, string | 
     if (!caller) return { ok: false, usage: true, code: "invalid_session", message: `--session takes <host>:<id> or <id>, as your Tidy's wake gives it, not ${JSON.stringify(flag)}.` };
     // A bare id this shell names is that session, host and name too: without them a reply to it reads as from
     // "An agent", and the window cannot tell it from a script nothing wakes.
-    const own = caller.host === undefined ? named.filter((other) => other.session === caller.session) : [];
+    // `paseo:<id>`, as a Tidy gives it, is the shell's own too: it keeps the name "Claude Code" or "Codex".
+    const own = caller.host === undefined || caller.host === INBOX_PASEO_HOST ? named.filter((other) => other.session === caller.session && (caller.host === undefined || other.host === caller.host)) : [];
     if (own.length === 1) return { ok: true, caller: own[0]! };
     // A host that names no session, in this shell's line, may be who holds the flag; otherwise the shell knows better.
     if (named.length === 0 || sessionless.length > 0 || named.some((other) => other.host === caller.host && other.session === caller.session)) return { ok: true, caller };

@@ -92,6 +92,8 @@ import {
   inboxLaunchInOrca,
   inboxLaunchInT3,
   INBOX_VIBE_HOST,
+  INBOX_PASEO_HOST,
+  isPaseoAgentId,
   INBOX_QWEN_HOST,
   isQwenSessionId,
   INBOX_T3_HOST,
@@ -311,7 +313,6 @@ import type { ComposioFetch } from "./inbox-super-composio";
 import type { SuperCurateLauncher, SuperCurateSessionDeliverResult } from "./inbox-super-curate";
 import type { GitHubFetch, GitHubTokenResolver } from "./inbox-super-github";
 import { superThreadsRoute } from "./inbox-super-routes";
-import { createInboxAlertHold, inboxAlertHoldMs } from "./inbox-alert-hold";
 import { assistantRoute } from "./inbox-assistant-routes";
 import { isWindowPagePath, spacesRoute } from "./inbox-spaces-routes";
 import { SpaceStore } from "@plannotator/shared/inbox/spaces/store";
@@ -385,6 +386,7 @@ import { createT3CodexThreads, createT3ThreadStates, createT3Turns, T3_TURNS_REA
 import { t3SettingsStatus } from "./inbox-t3-settings";
 import { createInboxVoice } from "./inbox-voice";
 import { createInboxQwenWake, type InboxQwenWake } from "./inbox-qwen-wake";
+import { createInboxPaseoWake, PASEO_APP_PROGRAM, type InboxPaseoClock, type InboxPaseoWake } from "./inbox-paseo";
 import { createInboxT3Wake, createT3ModOwner, type InboxT3Wake, type T3Connect } from "./inbox-t3-wake";
 import { createInboxOrcaWake, orcaWakeHold } from "./inbox-orca-chat-wake";
 import { createInboxAntigravityWake, type InboxAntigravityWake } from "./inbox-antigravity-wake";
@@ -1002,8 +1004,6 @@ export interface InboxServerOptions {
   askTimes?: InboxAskTimes;
   /** Tests: linked machines' clocks (packages/server/inbox-peer-link.ts): heartbeat silence, backoff. */
   machineLinkTimings?: MachineLinkTimings;
-  /** Test seam: how long a question its agent could settle waits to alert (inbox-alert-hold.ts). */
-  alertHoldMs?: number;
   /** Tests: how often a window's event stream sends `event: heartbeat` (default `INBOX_WINDOW_HEARTBEAT_MS`). */
   windowHeartbeatMs?: number;
   /** The Board, decided here instead of config.json `inboxBoard` (tests). Absent: config.json decides on every request. */
@@ -1119,6 +1119,8 @@ export interface InboxServerOptions {
   accounts?: { environment?: AgentEnvironment; codexEnvironment?: AgentEnvironment; timeoutMs?: number; hardLimitMs?: number; cacheMs?: number };
   /** The Qwen Code wake's clock and time limits (inbox-qwen-wake.ts): tests shorten them. */
   qwenWake?: { now?: () => number; sendTimeoutMs?: number; receiptTimeoutMs?: number; comebackMs?: number; socketParent?: string };
+  /** The Paseo wake (inbox-paseo.ts), for tests: its clock, the time one `paseo` call gets, and the app's own `paseo`. */
+  paseoWake?: { clock?: InboxPaseoClock; sendTimeoutMs?: number; appProgram?: string | null; log?: (line: string) => void };
   /** The T3 Code wake (inbox-t3-wake.ts): tests pass a scripted T3, a clock and a log. */
   t3Wake?: { connect?: T3Connect; now?: () => number; log?: (line: string) => void; lookupTimeoutMs?: number; grantCheckMs?: number };
   /** The Orca wake (inbox-orca-chat-wake.ts): a test's clock, log and send limit. */
@@ -1201,6 +1203,7 @@ export interface InboxServer {
   liveSites: Pick<InboxLiveSites, "running" | "sweep">;
   /** The Qwen Code wake (inbox-qwen-wake.ts): tests run its sweep. */
   qwenWake: InboxQwenWake;
+  paseoWake: InboxPaseoWake;
   /** The upload sweep that runs as the Inbox starts: done. */
   uploadsSwept: Promise<void>;
   t3Wake: InboxT3Wake;
@@ -1955,16 +1958,9 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     running: (pid) => antigravityPidAlive(pid),
     moved: () => outsideSteps.sync(),
     take: (conversation, events) => outsideSteps.take(conversation, events),
-    ended: (conversation) => alertHold.turnEnded(conversation),
   });
-  // A question its agent was told it could settle alerts a moment later (inbox-alert-hold.ts).
-  const alertHold = createInboxAlertHold(store, {
-    onChange: () => wantAntigravitySteps(),
-    tellFar: ({ session, machine, messageId }) => void machines?.holdWrite(machine, FAR_DELIVERED_ROUTE, { idempotency_key: `turn-ended:${messageId}`, message_id: messageId, session, turn_ended: true }, null, 0),
-  });
-  /** Before the outside lines look again: the Antigravity conversations whose hooks are wanted now, by a window or by a held alert. */
-  const wantAntigravitySteps = (): void =>
-    antigravitySteps.want([...[...outsideSteps.wantedSessions()].filter(isAntigravityAgent), ...alertHold.waitingOn(INBOX_ANTIGRAVITY_HOST).filter(isAntigravityConversationId)]);
+  /** Before the outside lines look again: the Antigravity conversations whose hooks a window wants now. */
+  const wantAntigravitySteps = (): void => antigravitySteps.want([...outsideSteps.wantedSessions()].filter(isAntigravityAgent));
   /** The files a window, here or on a linked machine, shows now (inbox-file-live.ts). */
   const fileLive = createFileLive({
     dir: store.dir,
@@ -2752,7 +2748,6 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
   const mcpContext: InboxMcpContext = {
     store,
     artifactMarks: artifactMarkBook,
-    alertHoldMs: options.alertHoldMs ?? inboxAlertHoldMs(),
     standIn: () => coordinatorStandIn,
     // The Inbox assistant's runs read without moving anything (`launch` is made below; read only when a call comes).
     quietReaders: () => launch.ephemeralSessions("assistant"),
@@ -2790,6 +2785,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
       (await t3Wake.wakes(host, session)) ||
       (await antigravityWake.wakes(host, session, meta)) ||
       vibeWake.wakes(host, session) ||
+      paseoWake.wakes(host, session) ||
       antigravityStartedWake.wakes(host, session) ||
       museStartedWake.wakes(host, session) ||
       grokStartedWake.wakes(host, session) ||
@@ -2865,10 +2861,6 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     farReply: async (input, nextStep, working, sent, wakes) => {
       const said = machines ? await farAgentReply(farReplyDeps(machines, farWakes, store.dir), input, nextStep, working, sent, wakes) : null;
       if (said) farWakes.noteWriter(typeof input.agent_session === "string" ? input.agent_session.trim() : null, input.agent_host, input.project_path);
-      const asked = said?.structured as { message_id?: unknown; questions?: unknown; machine?: { id: string } } | undefined;
-      if (typeof asked?.message_id === "string" && asked.machine && Array.isArray(asked.questions) && asked.questions.length > 0 && typeof input.agent_session === "string" && typeof input.agent_host === "string") {
-        alertHold.askedFar({ session: input.agent_session.trim(), host: input.agent_host, machine: asked.machine.id, messageId: asked.message_id });
-      }
       return said;
     },
     // search and read_thread's list ask the linked machines too, naming a project by its git remote (inbox-mcp-far-find.ts).
@@ -6850,7 +6842,6 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
       live.stateChanged(session, host, body);
       if (body.busy === false) fileEdits.over(session);
       if (stepsFeedOf(host)) outsideSteps.sync();
-      if (body.busy === false) alertHold.turnEnded(session);
       return json({ ok: true });
     }
     if (body.type === INBOX_BRIDGE_STEPS_EVENT) {
@@ -6990,6 +6981,8 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
         const session = typeof args?.agent_session === "string" ? args.agent_session.trim() : null;
         // Who it is, when the call says: an MCP agent the person can tag (inbox-tags.ts).
         if (session) live.seenOverMcp(session, { host: args?.agent_host, name: args?.agent_name });
+        // Any call from a Paseo agent that was away says it is there again, a read too (it names no host).
+        if (session) paseoWake.noteToolCall(session);
         // A Codex thread (inbox-codex-wake.ts). Codex names its thread on every call (`_meta.threadId`), so a
         // tool without a session (search, get_guide_brief) counts too: it is there, and it read what was queued
         // before this turn started. While this Inbox can wake it (not a `codex exec` run), it is live for New
@@ -7020,6 +7013,9 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
           // a saved T3 grant reaches it, it is live for New message, compose and tags.
           t3Wake.noteToolCall(session);
           if (await t3Wake.wakes(INBOX_T3_HOST, session)) await live.seenWakeOnly(session, INBOX_T3_HOST, args?.project_path);
+        } else if (session && args?.agent_host === INBOX_PASEO_HOST && isPaseoAgentId(session)) {
+          // A Claude Code or Codex agent in Paseo (inbox-paseo.ts): live for New message, compose and tags.
+          if (paseoWake.wakes(INBOX_PASEO_HOST, session)) await live.seenWakeOnly(session, INBOX_PASEO_HOST, args?.project_path);
         } else if (session && args?.agent_host === INBOX_CODEX_HOST && isCodexThreadId(session)) {
           // A command its shell runs: live when the wake reaches its thread (its rollout says it keeps running), as a call.
           codexWake.noteToolCall(session, null);
@@ -7121,7 +7117,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     // A Codex thread has no connection that polls: it is there until Codex says its thread is gone.
     // A Qwen Code session too, until its registry record goes (inbox-qwen-wake.ts).
     // A Claude Code session in an Orca chat that Orca put to sleep: there while Orca has the chat (inbox-orca-chat-wake.ts).
-    wakeOnlyStatus: (session) => codexStatus(session) ?? qwenWake.status(session) ?? (t3ComputerGone(session) ? null : t3Wake.status(session)) ?? antigravityWake.status(session) ?? vibeWake.status(session) ?? antigravityStartedWake.status(session) ?? museStartedWake.status(session) ?? grokStartedWake.status(session) ?? acpTableStartedWake.status(session) ?? claudeBoatWake.status(session) ?? cloudWake.status(session) ?? orcaWake.status(session),
+    wakeOnlyStatus: (session) => codexStatus(session) ?? qwenWake.status(session) ?? (t3ComputerGone(session) ? null : t3Wake.status(session)) ?? antigravityWake.status(session) ?? vibeWake.status(session) ?? paseoWake.status(session) ?? antigravityStartedWake.status(session) ?? museStartedWake.status(session) ?? grokStartedWake.status(session) ?? acpTableStartedWake.status(session) ?? claudeBoatWake.status(session) ?? cloudWake.status(session) ?? orcaWake.status(session),
     // An agy CLI conversation stays listed while an agy has it open, or its hand-over stands and its agy runs, however long since its last call.
     // A Codex thread a reply reaches through its own queue, and a reachable T3 Code thread, too (inbox-codex-reachable.ts, inbox-t3-reachable.ts).
     wakeOnlyHeld: (session) => antigravityOpen.holds(session) || antigravityHandovers.holds(session) || codexReach.holds(session) || (t3Reach?.holds(session) ?? false),
@@ -7139,7 +7135,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
       return thread ? sessionReopen(thread.messages, thread.project.root, sessions) : {};
     },
     sessionOff: offHold,
-    uncertainItemsOf: (session) => [...savedThereOf(session), ...codexWake.uncertainItems(session), ...qwenWake.uncertainItems(session), ...t3Wake.uncertainItems(session), ...antigravityWake.uncertainItems(session), ...vibeWake.uncertainItems(session), ...antigravityStartedWake.uncertainItems(session), ...museStartedWake.uncertainItems(session), ...grokStartedWake.uncertainItems(session), ...acpTableStartedWake.uncertainItems(session), ...claudeBoatWake.uncertainItems(session)],
+    uncertainItemsOf: (session) => [...savedThereOf(session), ...codexWake.uncertainItems(session), ...qwenWake.uncertainItems(session), ...t3Wake.uncertainItems(session), ...antigravityWake.uncertainItems(session), ...vibeWake.uncertainItems(session), ...paseoWake.uncertainItems(session), ...antigravityStartedWake.uncertainItems(session), ...museStartedWake.uncertainItems(session), ...grokStartedWake.uncertainItems(session), ...acpTableStartedWake.uncertainItems(session), ...claudeBoatWake.uncertainItems(session)],
     linkCommandOf: (session) => (antigravityWake.linkNeeded(session) ? INBOX_ANTIGRAVITY_LINK_COMMAND : null),
     // A session that is an agent with a face (its conversation's earlier id, its launch): its threads show that face too.
     firstSeen: agentFirstSeen,
@@ -7236,6 +7232,19 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     deliver: (session, text, item) => (launchReady ? launch.deliver(INBOX_VIBE_HOST, session, text, item) : Promise.resolve("hold" as const)),
     launched: () => launchedTo(INBOX_VIBE_HOST),
     skip: (item) => withdrawnTidy(item),
+  });
+
+  // The same wake for a Claude Code or Codex agent in Paseo: its items go into its session with `paseo send`
+  // (inbox-paseo.ts). The app's own `paseo` only for the person's Inbox: a test's finds the fake on its PATH.
+  const paseoWake = createInboxPaseoWake({
+    store: farHosts.store,
+    environment: agentEnvironment,
+    commandOf: wakeCommandOf,
+    // What a message says can come from the launch engine, which is made below.
+    hold: (session) => !launchReady || offHold(session),
+    skip: (item) => withdrawnTidy(item),
+    appProgram: !options.agentEnvironment && !process.env.PLANNOTATOR_TEST_SANDBOX && process.env.NODE_ENV !== "test" ? PASEO_APP_PROGRAM : null,
+    ...options.paseoWake,
   });
 
   // The same wake for an Antigravity session New message started: the person's items go in as a turn over the
@@ -7592,7 +7601,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     hostOf: live.hostOf,
     farHostOf: (session) => farTags.hostOf(session),
     // A Codex reply whose `codex queue` ran out of time may not have gone: its row says it is saved, not queued.
-    uncertain: (session, itemId) => maybeThere(itemId, session) || codexWake.uncertain(session, itemId) || qwenWake.uncertain(session, itemId) || t3Wake.uncertain(session, itemId) || antigravityWake.uncertain(session, itemId) || vibeWake.uncertain(session, itemId) || antigravityStartedWake.uncertain(session, itemId) || museStartedWake.uncertain(session, itemId) || grokStartedWake.uncertain(session, itemId) || acpTableStartedWake.uncertain(session, itemId) || claudeBoatWake.uncertain(session, itemId),
+    uncertain: (session, itemId) => maybeThere(itemId, session) || codexWake.uncertain(session, itemId) || qwenWake.uncertain(session, itemId) || t3Wake.uncertain(session, itemId) || antigravityWake.uncertain(session, itemId) || vibeWake.uncertain(session, itemId) || paseoWake.uncertain(session, itemId) || antigravityStartedWake.uncertain(session, itemId) || museStartedWake.uncertain(session, itemId) || grokStartedWake.uncertain(session, itemId) || acpTableStartedWake.uncertain(session, itemId) || claudeBoatWake.uncertain(session, itemId),
     notWoken: (session, itemId) => wakesThere(itemId, session) === false,
     // Claimed by its session's connection and never to be delivered there (a wake killed mid-delivery).
     stuck: live.stuck,
@@ -8159,7 +8168,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     json,
     lookAgain: (started) => {
       if (started) for (const wake of [codexWake, vibeWake, antigravityStartedWake, museStartedWake, grokStartedWake, acpTableStartedWake, claudeBoatWake]) wake.startedAgain(started);
-      for (const wake of [codexWake, vibeWake, qwenWake, antigravityWake, antigravityStartedWake, museStartedWake, grokStartedWake, acpTableStartedWake, claudeBoatWake, t3Wake]) void wake.sweep();
+      for (const wake of [codexWake, vibeWake, qwenWake, antigravityWake, antigravityStartedWake, museStartedWake, grokStartedWake, acpTableStartedWake, claudeBoatWake, t3Wake, paseoWake]) void wake.sweep();
       sweepConductor();
     },
     onChange: () => {
@@ -8205,6 +8214,8 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
   void grokStartedWake.sweep();
   void acpTableStartedWake.sweep();
   void claudeBoatWake.sweep();
+  // The Paseo wake held what was left from before while the engine did not exist: once its first look has ended.
+  setTimeout(() => void paseoWake.sweep(), 0);
   // gh and glab are also looked up in the login shell's PATH folders, once launch has read them (never a new read).
   setLoginPathFolders(() => launch.loginPath());
   // Claude Code's floor: a Claude Code session that polled since the start counts it new enough, and the `claude` asked
@@ -10761,7 +10772,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
         if (typeof body?.session !== "string" || !body.session) return json({ error: "Name the session." }, 400);
         if (live.keepsOwnOff(body.session)) return json({ off: false, polls: true });
         const off = sessionsOff.refresh(body.session);
-        if (!off) for (const wake of [codexWake, qwenWake, t3Wake, antigravityWake]) void wake.sweep();
+        if (!off) for (const wake of [codexWake, qwenWake, t3Wake, antigravityWake, paseoWake]) void wake.sweep();
         return json({ off });
       }
       // `plannotator inbox antigravity` wrote a hand-over: look at it now (inbox-antigravity-handovers.ts). Only the
@@ -14268,7 +14279,14 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     machines.start();
     farTakeBack.catchUp();
   }
-  alertHold.start();
+  // An alert an older version was still holding when it stopped goes now, once, with the relay up to hear it.
+  for (const message of store.heldAlerts()) {
+    try {
+      store.releaseAlert(message.id);
+    } catch {
+      // Not written (a full disk): still held in the log, so the next start tries again.
+    }
+  }
   later.start();
 
   updates.start();
@@ -14413,6 +14431,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     antigravityHandovers.stop();
     antigravityOpen.stop();
     vibeWake.stop();
+    paseoWake.stop();
     antigravityStartedWake.stop();
     museStartedWake.stop();
     grokStartedWake.stop();
@@ -14453,14 +14472,13 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     machines?.stop();
     phones?.stopTailnet();
     phones?.stopLan();
-    alertHold.stop();
     relay?.stop();
     // Over your tailnet: the mapping and the tailnet-only listener, before a restart starts the new run.
     tailnetStopFailedPort = tailscale.stop().failedPort;
     cfAccess?.stop();
   };
 
-  return { port, url: baseUrl, token, serverSession, portChanged, store, registry, tailscale, runSteps, connectAgents, search: search.index, imageCapture, codexWake, liveSites: { running: liveSites.running, sweep: liveSites.sweep }, qwenWake, uploadsSwept, t3Wake, antigravityWake, cloudWake, coordinatorList, settled: launch.settled, stop };
+  return { port, url: baseUrl, token, serverSession, portChanged, store, registry, tailscale, runSteps, connectAgents, search: search.index, imageCapture, codexWake, liveSites: { running: liveSites.running, sweep: liveSites.sweep }, qwenWake, paseoWake, uploadsSwept, t3Wake, antigravityWake, cloudWake, coordinatorList, settled: launch.settled, stop };
 }
 
 /** Print where the Inbox is, and open it when a person asked for it. */

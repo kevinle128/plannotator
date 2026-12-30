@@ -59,6 +59,7 @@ export * from "./inbox-grok";
 export * from "./inbox-acp-agents";
 export * from "./inbox-vibe";
 export * from "./inbox-t3";
+export * from "./inbox-paseo";
 export * from "./inbox-conductor";
 export * from "./inbox-antigravity";
 // The Board's cards (approval "inbox-board"), the same way.
@@ -593,6 +594,7 @@ export const INBOX_HOST_NAMES: Readonly<Record<string, string>> = {
   hermes: "Hermes Agent",
   amp: "Amp",
   orca: "Orca",
+  paseo: "Paseo",
   conductor: "Conductor",
   cloud: "Cloud agent",
   "cloud-claude": "Claude Code routine",
@@ -658,13 +660,15 @@ export function inboxRuntimeAgentName(host: unknown, name: unknown, runtime: Inb
  * alone, where the Inbox sends the reply into the thread through T3's MCP API
  * (packages/server/inbox-t3-wake.ts), and an Antigravity conversation through
  * MCP alone, where the Inbox sends the reply in with Antigravity's own
- * `agentapi send-message` (packages/server/inbox-antigravity-wake.ts).
+ * `agentapi send-message` (packages/server/inbox-antigravity-wake.ts), and a
+ * Claude Code or Codex agent in Paseo, where the Inbox sends the reply in with
+ * `paseo send` (packages/server/inbox-paseo.ts).
  * The one list: wording that names which agents a reply wakes reads it.
  */
-export const INBOX_WAKING_HOSTS = ["claude-code", "pi", "opencode", "dsh", "cline", "openclaw", "hermes", "amp", "codex", "qwen", "t3", "antigravity"] as const;
+export const INBOX_WAKING_HOSTS = ["claude-code", "pi", "opencode", "dsh", "cline", "openclaw", "hermes", "amp", "codex", "qwen", "t3", "antigravity", "paseo"] as const;
 
-/** Of INBOX_WAKING_HOSTS, the ones an MCP connection alone wakes (no Plannotator plugin): Codex, Qwen Code, T3 Code and Antigravity. */
-export const INBOX_MCP_WAKING_HOSTS: readonly string[] = ["codex", "qwen", "t3", "antigravity"];
+/** Of INBOX_WAKING_HOSTS, the ones an MCP connection alone wakes (no Plannotator plugin): Codex, Qwen Code, T3 Code, Antigravity and Paseo. */
+export const INBOX_MCP_WAKING_HOSTS: readonly string[] = ["codex", "qwen", "t3", "antigravity", "paseo"];
 
 /** The first version of each agent MCP alone wakes that can be woken. */
 export const INBOX_MCP_WAKE_MIN_VERSIONS: Readonly<Record<string, string>> = { codex: INBOX_CODEX_QUEUE_MIN_VERSION, qwen: INBOX_QWEN_WAKE_MIN_VERSION };
@@ -1308,8 +1312,8 @@ export interface InboxMessage {
    */
   thread_naming?: InboxThreadNaming;
   /**
-   * Its agent was told it could settle every question here itself (shared/inbox/do-it.ts): until then, or the agent's
-   * next message, nothing alerts for this message and no count or queue holds it. Absent once let go, and everywhere else.
+   * An older version could hold the message's alert, and stored until when. While it is there nothing alerts for this
+   * message and no count or queue holds it; the Inbox lets it go at its next start. Nothing sets it now.
    */
   alert_held_until?: string;
   /** When a held message's alert was let go, and the store line that did it: that line counts as its first. */
@@ -4768,9 +4772,10 @@ export type InboxToolCostHost = "pi" | "opencode" | "dsh" | "cline" | "openclaw"
 // 2026-12-19: send_message's `reason`, measured at 18,428 bytes in the steps test; the Board entry the same +878; tokens scaled (3.72, 3.66).
 // 2026-12-22: the Priority ranking's words, measured in the steps and Board tests; tokens scaled (3.72, 3.66).
 // 2026-12-25: a shorter card guide, measured in the steps and Board tests; tokens scaled (3.72, 3.66).
-const INBOX_TOOL_COST_NOW = { bytes: 18259, tokens: 4910 };
+// 2026-12-29: what every question block tells the person, measured in the steps and Board tests; tokens scaled (3.72, 3.66).
+const INBOX_TOOL_COST_NOW = { bytes: 19184, tokens: 5160 };
 /** The entry with the Board on (the `card` action listed): for the switch's words, measured on Pi. */
-export const INBOX_TOOL_COST_WITH_BOARD = { bytes: 20171, tokens: 5510 } as const;
+export const INBOX_TOOL_COST_WITH_BOARD = { bytes: 21096, tokens: 5760 } as const;
 export const INBOX_TOOL_COST: Readonly<Record<InboxToolCostHost, { bytes: number; tokens: number }>> = {
   pi: INBOX_TOOL_COST_NOW,
   opencode: INBOX_TOOL_COST_NOW,

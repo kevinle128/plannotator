@@ -166,11 +166,17 @@ In the Inbox a question block can carry two more lines, each on its own line aft
 :::question
 Which database password should I use for staging?
 
+You asked for the new order history on staging, our private copy of the site for testing. To add it I must change staging's database, and that needs its password. Today I have none: the one in the project's settings was refused.
+
 Stopped: can't run the migration without it
 Holds up: staging deploy; release notes
 
-- [ ] The one in 1Password "staging-db"
-- [ ] Make a new one
+- [ ] The one in 1Password "staging-db" — nothing else changes; you copy it to me once, and can change it afterwards
+- [ ] Make a new one — I need nothing from you, but the two test tools that use the old one stop until they get it; the old one can be put back
+- [ ] Leave staging as it is — nothing changes, and the order history can't be tested there; you can pick another choice later
+
+Recommended: The one in 1Password "staging-db"
+Why: it breaks nothing that works today.
 :::
 ```
 
@@ -300,7 +306,7 @@ The setting is read when a session starts and never during one, because a change
 
 Once you have run the Inbox on this computer, a session that has the tool also gets one line, so the agent knows when the Inbox is the right place:
 
-> Plannotator Inbox is on: when you finish long work, or need a decision that is truly the person's, send it with plannotator_inbox send_message (each decision as a `:::question` block) and keep going. When your recommendation is clear and can be undone, act on it and say so in a line that starts `Decided:`. Ask what turns on their taste, intent, money or risk, what is sent or published in their name, and what can't be undone; never ask whether to merge or ship what they approved. Say which request of theirs a question comes from; if there is none, don't ask unless money, data or something permanent is at risk. Say in one line what you left undone. Be proactive about Inbox updates and replies the person would want. Don't withhold important updates or decisions or batch them for later, but be succinct and high level: their attention is limited, so optimize for it. Keep the checklist (steps) current. About a screen? Put its pictures in the block: one per choice and Today at most once; Where/Before/After only for one small yes-or-no change. One thread per work stream, unless the person says otherwise. When the person tells you how they want something handled from now on, or keeps answering the same kind of question the same way, save it as one of their rules with add_rule, then act on it instead of asking. Their reply comes back here. A decision in the Inbox stays there: when the person writes here, say what waits and link its thread, but never also ask it in the chat with a blocking question tool (AskUserQuestion or similar). Run `plannotator inbox --help` for how it works.
+> Plannotator Inbox is on: when you finish long work, or need a decision that is truly the person's, send it with plannotator_inbox send_message (each decision as a `:::question` block) and keep going. Every technical decision is theirs: ask before you do the work that depends on it, with your recommendation, even when it is clear and can be undone. Ask too what turns on their taste, intent, money or risk, what is sent or published in their name, and what can't be undone. Decide alone only details inside work they approved, such as names and helpers in the code, and never ask whether to merge or ship what they approved. Say which request of theirs a question comes from. Say in one line what you left undone. Be proactive about Inbox updates and replies the person would want. Don't withhold important updates or decisions or batch them for later, but be succinct and high level: their attention is limited, so optimize for it. Keep the checklist (steps) current. About a screen? Put its pictures in the block: one per choice and Today at most once; Where/Before/After only for one small yes-or-no change. One thread per work stream, unless the person says otherwise. When the person tells you how they want something handled from now on, or keeps answering the same kind of question the same way, save it as one of their rules with add_rule, then act on it instead of asking. Their reply comes back here. A decision in the Inbox stays there: when the person writes here, say what waits and link its thread, but never also ask it in the chat with a blocking question tool (AskUserQuestion or similar). Run `plannotator inbox --help` for how it works.
 
 Where it goes:
 

@@ -1,8 +1,7 @@
 /**
  * send_message's picture hints for questions about a screen (the person, 2026-12-16: "I can't answer a question
  * without the context"): a question that can only be about a screen and shows nothing, or a pick-one question with a
- * choice that has no picture between two that do (`questionsWithoutPictures`); and the questions about how something
- * looks, which never get the "do it yourself" note (`questionsAboutLooks`). A false alarm costs more than a miss.
+ * choice that has no picture between two that do (`questionsWithoutPictures`). A false alarm costs more than a miss.
  *
  * `showsSomething` is what the card accepts as something to look at; another hint about pictures can share it.
  *
@@ -105,30 +104,6 @@ export function questionsWithoutPictures(body: string, skip: readonly string[] =
       if (SCREEN_PROMPT_RE.test(words) && !DOCUMENT_RE.test(words)) out.push({ question: q.key, prompt, choices: [] });
     }
     return out;
-  } catch {
-    return [];
-  }
-}
-
-/** Words that ask how something looks or where it sits. Wide on purpose: it only keeps a note away. */
-const LOOK_WORDS_RE =
-  /\b(?:look(?:s|ing)?(?! (?:into|up|for|at|over|through)\b)|layouts?|designs?|styl(?:e|es|ing)|colou?rs?|fonts?|icons?|appearance|appears?|visual(?:ly|s)?|mock-?ups?|screenshots?|animations?|themes?|dark mode|light mode|spacing|placement)\b/i;
-
-/**
- * The questions that are about how something looks: a picture or anything shown in the block, a picture choice, or
- * words that ask about a look or a place on screen. These never get the "you could do it yourself" note (do-it.ts):
- * a look is the person's to pick, even with a recommendation. Pure; never throws.
- */
-export function questionsAboutLooks(body: string): string[] {
-  try {
-    if (typeof body !== "string" || !body.includes(":::question")) return [];
-    const blocks = new Map(findQuestionBlocks(body, { frontmatter: false }).map((b) => [b.key, b.text]));
-    return parseInboxQuestionBlocks(body).flatMap((q) => {
-      const text = blocks.get(q.key) ?? "";
-      const words = blankCode(q.prompt.replace(/\s+/g, " "));
-      const about = showsSomething(text) || q.parsed.choices.some((choice) => choice.image || choice.prototype) || SCREEN_PROMPT_RE.test(words) || LOOK_WORDS_RE.test(words);
-      return about ? [q.key] : [];
-    });
   } catch {
     return [];
   }

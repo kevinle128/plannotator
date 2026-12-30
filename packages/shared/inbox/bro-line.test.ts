@@ -48,7 +48,7 @@ describe("the agent tool's body field", () => {
 
   test("off: the agent tool's own words, unchanged, and no style anywhere", () => {
     expect(bodyOf(off)).toBe(`(send_message) ${INBOX_AGENT_FIELD_DESCRIPTIONS.send_message!.body!.trim()}`);
-    expect(JSON.stringify(off)).not.toContain("jargon");
+    expect(JSON.stringify(off)).not.toContain(INBOX_BRO_LINE);
   });
 
   for (const [name, style] of [
@@ -148,6 +148,6 @@ describe("what a running Inbox lists, read back (the default sentence has no `_m
   test("kept by the agent tool: the sentence, the custom text, nothing", () => {
     expect(bodyOf(agentTool(listed(inboxBodyWithStyle(SERVED_BODY, INBOX_BRO_LINE))))).toContain(`The message, markdown. ${INBOX_BRO_LINE} `);
     expect(bodyOf(agentTool(listed(inboxBodyWithStyle(SERVED_BODY, CUSTOM), CUSTOM)))).toContain(`The message, markdown. ${CUSTOM} `);
-    expect(bodyOf(agentTool(listed(SERVED_BODY)))).not.toContain("jargon");
+    expect(bodyOf(agentTool(listed(SERVED_BODY)))).not.toContain(INBOX_BRO_LINE);
   });
 });

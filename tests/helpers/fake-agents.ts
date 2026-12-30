@@ -253,8 +253,18 @@ function main() {
       const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
       if (args[1] === "add") {
         const words = args.slice(args.indexOf("--") + 1);
-        const table = "[mcp_servers." + args[2] + "]\ncommand = " + JSON.stringify(words[0]) + "\nargs = " + JSON.stringify(words.slice(1)) + "\n";
+        // FAKE_CODEX_TABLE=quoted: the same table under a header written another way.
+        const header = process.env.FAKE_CODEX_TABLE === "quoted" ? "[mcp_servers.\"" + args[2] + "\"]" : "[mcp_servers." + args[2] + "]";
+        const table = header + "\ncommand = " + JSON.stringify(words[0]) + "\nargs = " + JSON.stringify(words.slice(1)) + "\n";
         fs.writeFileSync(file, (text && !text.endsWith("\n") ? text + "\n" : text) + (text ? "\n" : "") + table);
+        if (process.env.FAKE_CODEX_READ_ONLY) fs.chmodSync(file, 0o400);
+      } else if (args[1] === "get") {
+        // FAKE_CODEX_GET: an older Codex that does not read the file (refuse), one that never answers (hang), or one
+        // whose settings are saved by someone else meanwhile (changed).
+        const mode = process.env.FAKE_CODEX_GET;
+        if (mode === "hang") { setInterval(() => {}, 1000); return; }
+        if (mode === "changed") fs.appendFileSync(file, "# saved meanwhile\n");
+        if (mode) { process.stderr.write("Error: unknown field env_vars\n"); process.exit(1); }
       } else if (args[1] === "remove") {
         const lines = text.split("\n");
         const out = [];

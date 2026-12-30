@@ -120,9 +120,17 @@ plannotator inbox call send_message '{"reply_to":"<their latest message id>","bo
 
       :::question
       Book the 9:40 train?
-      - Yes
-      - No
+
+      You asked me to get you to the Lyon meeting on Tuesday, and I have a seat on hold until 6 PM today. You have no ticket yet. The meeting starts at 1 PM.
+
+      - [ ] Yes - $84, arrives 11:40, so you have time for a late train; can be refunded until Monday
+      - [ ] No - nothing is paid and the seat goes back at 6 PM; the next train arrives at 12:50
+
+      Recommended: Yes
+      Why: the next train leaves you ten minutes.
       :::
+
+  The block must be clear on its own to someone who did not follow the work. In plain words, in their language, with no jargon or internal names, it says: (1) what the work is and why you ask now; (2) how it is today, each technical term explained; (3) for each choice, leaving things as they are included: what they get, what it costs or risks, and whether it can be undone; (4) what you recommend and why. Put this in the block, not only in the message around it. Length follows from these four points; no padding.
 
 - If read_thread says `name_this_thread: true`, add `"thread": "<a few words>"` to that reply: it names the thread.
 - To start a new thread yourself: `send_message` with `"subject"` and `"body"` and no `reply_to`.

@@ -48,6 +48,7 @@ import {
   INBOX_OPTION_LINES_RULE,
   INBOX_PICTURES_RULE,
   INBOX_PREFERENCES_RULE,
+  INBOX_QUESTION_CONTEXT_RULE,
   INBOX_REMINDER_TEXT,
   INBOX_REMINDER_TEXT_NO_WAKE,
   INBOX_REPLY_TO_CHECK,
@@ -65,7 +66,8 @@ import {
 } from "../packages/shared/inbox/connection";
 import { inboxAgentTool as modAgentTool, inboxReminderText as modReminderText } from "../apps/hook/hooks/mod/inbox-contract";
 import { INBOX_DEFAULT_TOOLS } from "../apps/hook/hooks/mod/inbox-default-tools";
-import { QUESTION_AUTHORING_GUIDE } from "../packages/core/question-block";
+import { QUESTION_AUTHORING_GUIDE, QUESTION_CONTEXT_RULE } from "../packages/core/question-block";
+import { PFM_REMINDER } from "../packages/shared/pfm-reminder";
 import { INBOX_MCP_INSTRUCTIONS } from "../packages/server/inbox-mcp";
 import { INBOX_NOTE_BODY } from "../packages/server/inbox-agent-notes";
 import { createAgentEnvironmentFor } from "../packages/server/inbox-agents";
@@ -365,6 +367,31 @@ describe("Inbox guidance parity across harnesses", () => {
     expect(QUESTION_AUTHORING_GUIDE.split(INBOX_SCREEN_RULE)).toHaveLength(2);
     expect(SURFACES["plannotator inbox --help"]!.split(INBOX_SCREEN_RULE)).toHaveLength(2);
     for (const text of [INBOX_REMINDER_TEXT, INBOX_REMINDER_TEXT_NO_WAKE, INBOX_NOTE_BODY]) expect(text.split(INBOX_SCREEN_REMINDER_RULE)).toHaveLength(2);
+  });
+
+  // A person got questions they could not answer: each surface capped the context at a few sentences.
+  test("every surface that teaches question blocks says what the block must tell a person who did not follow the work, and caps no length", () => {
+    expect(INBOX_QUESTION_CONTEXT_RULE).toBe(QUESTION_CONTEXT_RULE);
+    const bodyOf = (tool: { inputSchema: Record<string, unknown> } | null) => ((tool!.inputSchema.properties ?? {}) as Record<string, { description?: string }>).body!.description!;
+    const read = (path: string) => readFileSync(join(import.meta.dir, "..", path), "utf8");
+    const surfaces: Record<string, string> = {
+      "question guide": QUESTION_AUTHORING_GUIDE,
+      "plannotator skill": read("apps/skills/core/plannotator/SKILL.md"),
+      "plan reminder": PFM_REMINDER,
+      "plannotator inbox --help": SURFACES["plannotator inbox --help"]!,
+      "plannotator inbox --help questions": INBOX_QUESTIONS_HELP,
+      "tool body": bodyOf(inboxAgentTool(INBOX_DEFAULT_TOOLS)),
+      "tool body: the Claude Code mod": bodyOf(modAgentTool(INBOX_DEFAULT_TOOLS)),
+      "MCP body": bodyOf(INBOX_DEFAULT_TOOLS.find((tool) => tool.name === "send_message")!),
+      "llms.txt": buildLlmsInbox(),
+      "setup prompt": read("apps/marketing/src/lib/inbox-prompt.md"),
+      "cloud agent prompt": read("apps/marketing/src/lib/inbox-cloud-agent.md"),
+      "Muse prompt": read("apps/marketing/src/lib/inbox-muse.md"),
+    };
+    for (const [surface, text] of Object.entries(surfaces)) {
+      expect([surface, text.includes(QUESTION_CONTEXT_RULE)]).toEqual([surface, true]);
+      expect([surface, /one to three (short|plain|sentences)|under about 120 words|Be terse/.test(text)]).toEqual([surface, false]);
+    }
   });
 
   test("the scenario table rule: in the questions topic once, right after the option lines, and every body names the topic", () => {

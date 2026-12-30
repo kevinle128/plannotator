@@ -59,7 +59,7 @@ describe("PFM_REMINDER", () => {
 
   test("stays small enough to inject on every EnterPlanMode call", () => {
     // Soft cap so the reminder doesn't drift into a tutorial. Bump if intentional.
-    expect(PFM_REMINDER.length).toBeLessThan(3000);
+    expect(PFM_REMINDER.length).toBeLessThan(4000);
   });
 });
 
