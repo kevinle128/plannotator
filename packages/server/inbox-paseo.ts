@@ -54,7 +54,7 @@ export function findPaseo(environment: AgentEnvironment, appProgram: string | nu
   return environment.which("paseo") ?? (appProgram && existsSync(appProgram) ? appProgram : null);
 }
 
-function runPaseo(environment: AgentEnvironment, argv: readonly string[], timeoutMs: number): Promise<AgentRunResult> {
+export function runPaseo(environment: AgentEnvironment, argv: readonly string[], timeoutMs: number): Promise<AgentRunResult> {
   const env = Object.fromEntries(PASEO_ENV_KEYS.flatMap((key) => (environment.env[key] === undefined ? [] : [[key, environment.env[key]!]])));
   return environment.run(argv, { timeoutMs, cleanEnv: true, env });
 }

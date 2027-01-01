@@ -18,7 +18,7 @@
  * Temp PLANNOTATOR_DATA_DIR and a temp agent home only.
  */
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { inboxId, inboxSentFromLine } from "@plannotator/core/inbox-types";
 import { INBOX_BRIDGE_POLL_PATH, parseInboxBridgeCommands } from "@plannotator/shared/inbox/connection";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
@@ -26,6 +26,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TailscaleRunner } from "@plannotator/shared/tailscale";
 import { createFakeAgents, type FakeAgents } from "../../tests/helpers/fake-agents";
+import { createFakePaseo } from "../../tests/helpers/fake-paseo";
+import { waitFor } from "../../tests/helpers/inbox-world";
 import { savedBytes, savedConfig } from "../../tests/helpers/saved-config";
 import { startInboxServer, type InboxServer } from "./inbox";
 import { createAgentEnvironmentFor } from "./inbox-agents";
@@ -1097,5 +1099,56 @@ describe("updating from the phone", () => {
     expect((await call(w, "owner", { path: "/api/inbox/update", body: {} })).status).toBe(200);
     expect(await answerOf(await call(w, "local", { path: "/api/inbox/update", body: {} }))).toEqual([409, "update_locked"]);
     expect(w.launches).toHaveLength(1);
+  });
+});
+
+describe("the Paseo check, which starts programs", () => {
+  test("answers this computer's page and the owner's; another site, a phone, a linked computer and its forward start nothing", async () => {
+    const paseo = createFakePaseo();
+    try {
+      const w = await world();
+      symlinkSync(paseo.program, join(w.fake.bin, "paseo"));
+      const here = `http://127.0.0.1:${w.inbox.port}`;
+      const post = (base: string, path: string, body: Json = {}) => fetch(`${base}${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ serverSession: w.inbox.serverSession, ...body }) });
+
+      for (const headers of [{ "Sec-Fetch-Site": "cross-site" }, { "Sec-Fetch-Site": "same-site" }, { Origin: "https://elsewhere.example" }, { Origin: "null" }] as Record<string, string>[]) {
+        expect([headers, ...(await answerOf(await call(w, "local", { path: "/api/inbox/agents/paseo" }, headers)))]).toEqual([headers, 403, "cross_origin"]);
+        expect([headers, (await call(w, "local", { path: "/api/inbox/agents" }, headers)).status]).toEqual([headers, 200]);
+      }
+
+      // A phone's token and a linked computer's, each on the door.
+      expect((await post(here, "/api/inbox/tailnet", { on: true })).status).toBe(200);
+      const pairing = (await (await post(here, "/api/inbox/pairing")).json()) as Json;
+      const phone = ((await (await post(here, "/api/inbox/device/pair", { code: pairing.offer.code, name: "iPhone", platform: "ios" })).json()) as Json).token as string;
+      const offered = (await (await post(here, "/api/inbox/machines/offer", { tailscale: true })).json()) as Json;
+      const otherData = realpathSync(mkdtempSync(join(tmpdir(), "plannotator-tailnet-owner-linked-")));
+      roots.push(otherData);
+      const other = await startInboxServer({ dataDir: otherData, binaryPath: null, phones: false, tailscale: fakeTailscale().run });
+      servers.push(other);
+      const there = `http://127.0.0.1:${other.port}`;
+      const session = ((await (await fetch(`${there}/api/inbox/health`)).json()) as Json).serverSession as string;
+      const linked = await post(there, "/api/inbox/machines/link", { serverSession: session, link: offered.link, address: w.ts.serve.get(8443)!, back: there });
+      expect(linked.status).toBe(201);
+      const machine = offered.machine.id as string;
+      await waitFor("linked computer online", async () => (((await (await fetch(`${there}/api/inbox/machines`)).json()) as Json).machines as Json[]).find((m) => m.id === machine)?.state === "online");
+      const machineToken = ((JSON.parse(readFileSync(join(otherData, "inbox", "machines.json"), "utf8")) as Json).links as Json[]).find((link) => link.id === machine)!.token as string;
+      const doorPort = (JSON.parse(readFileSync(join(w.dataDir, "inbox", "inbox.json"), "utf8")) as Json).tailnet.door_port as number;
+      const door = (token: string, route: string) => fetch(`http://127.0.0.1:${doorPort}/api/inbox/device/${route}`, { headers: { Authorization: `Bearer ${token}`, Host: `${MAGIC}:8443`, "X-Forwarded-Proto": "https" } });
+      for (const [who, token] of [["phone", phone], ["linked computer", machineToken]] as const) {
+        expect([who, (await door(token, "agents/paseo")).status]).toEqual([who, 404]);
+        expect([who, (await door(token, "agents")).status]).toEqual([who, 404]);
+      }
+      expect((await fetch(`${there}/api/inbox/m/${machine}/agents/paseo`)).status).toBe(404);
+      expect((await fetch(`${there}/api/inbox/m/${machine}/agents`)).status).toBe(404);
+      expect(paseo.calls()).toEqual([]);
+
+      for (const caller of CALLERS) {
+        expect([caller, await (await call(w, caller, { path: "/api/inbox/agents/paseo" })).json()]).toEqual([caller, { state: "connected" }]);
+        expect([caller, (await call(w, caller, { path: "/api/inbox/agents" })).status]).toEqual([caller, 200]);
+      }
+      expect(paseo.calls()).toHaveLength(4);
+    } finally {
+      paseo.remove();
+    }
   });
 });

@@ -129,7 +129,7 @@ test.skipIf(!hasDom)('an agent that could not be connected says why on its row, 
 
 test.skipIf(!hasDom)('one group per agent found, with its switches and the states the design names', () => {
   const el = mount(model());
-  expect([...el.querySelectorAll('[data-agent]')].map((g) => g.getAttribute('data-agent'))).toEqual(['claude-code', 'codex', 'pi', 'opencode', 'cursor']);
+  expect([...el.querySelectorAll('[data-agent]')].map((g) => g.getAttribute('data-agent'))).toEqual(['claude-code', 'codex', 'paseo', 'pi', 'opencode', 'cursor']);
   expect(group(el, 'claude-code').querySelector('.ib-agvia')?.textContent).toBe("Plannotator's plugin");
   expect(rows(group(el, 'claude-code'))).toEqual([
     { k: 'Reaches the Inbox', v: 'the plannotator_inbox tool', sw: 'true', sub: null },

@@ -21,3 +21,10 @@ const PASEO_AGENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 export function isPaseoAgentId(value: unknown): value is string {
   return typeof value === "string" && PASEO_AGENT_ID.test(value);
 }
+
+/** Whether answers can reach Paseo agents on this computer (Settings → Agents; packages/server/inbox-paseo-settings.ts). */
+export interface InboxPaseoStatus {
+  state: "connected" | "not_running" | "too_old" | "not_found" | "unknown";
+  /** Only with `too_old`: the program, as the page shows paths. */
+  path?: string;
+}

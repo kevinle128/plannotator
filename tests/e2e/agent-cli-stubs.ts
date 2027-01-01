@@ -15,8 +15,8 @@
  *    which every worker inherits, so a spec that passes the runner's PATH on
  *    finds a stub before any real agent CLI. When the run ends, any stub that
  *    was called fails the run: a spec reached for an agent CLI and would have
- *    run the real one without this folder. The usage reads every Inbox window
- *    makes are let through (`WINDOW_READS`): the stub answers them too. A spec that builds its own PATH
+ *    run the real one without this folder. The read-only calls an Inbox window
+ *    makes by itself are let through (`WINDOW_READS`): the stub answers them too. A spec that builds its own PATH
  *    gets none of this: it gives its Inbox PLANNOTATOR_TEST_SANDBOX (no agent
  *    lookups at all), or fakes of its own and no system folder that holds
  *    agents (tests/agent-cli-stubs.test.ts checks).
@@ -100,15 +100,19 @@ const CODEX_ACCOUNT_READS = [
   'codex -c mcp_servers.plannotator-inbox.enabled=false app-server',
 ];
 
+/** What Settings' Paseo row asks when Settings, Agents opens (inbox-paseo-settings.ts). A `paseo send` with a message is not among them. */
+const PASEO_ROW_READS = ['paseo send --help', 'paseo daemon status --json'];
+
 /**
- * The usage reads every Inbox window makes when it opens (the Accounts row): Claude Code's own usage read
+ * The read-only calls an Inbox window makes by itself: the Paseo row's two (`PASEO_ROW_READS`), and the usage reads it
+ * makes when it opens (the Accounts row): Claude Code's own usage read
  * (`CLAUDE_USAGE_ARGS`, inbox-claude-usage.ts), and OpenCode 2's limits (`OPENCODE_USAGE_ARGS`, as `opencode2` or as an
  * OpenCode 2 `opencode`), and Antigravity's version, asked before its `agy usage` (which a stub's answer never
  * reaches), and Codex's account read (inbox-codex-account.ts: a short `codex app-server` with the Inbox's own entry off). tests/agent-cli-stubs.test.ts keeps them equal to the server's.
  */
-export const WINDOW_READS: readonly string[] = ['claude -p --input-format stream-json --output-format stream-json --verbose --setting-sources  --strict-mcp-config --no-session-persistence', ...['opencode2', 'opencode'].map((bin) => `${bin} api --standalone GET /api/experimental/usage/limits`), 'agy --version', ...CODEX_ACCOUNT_READS];
+export const WINDOW_READS: readonly string[] = ['claude -p --input-format stream-json --output-format stream-json --verbose --setting-sources  --strict-mcp-config --no-session-persistence', ...['opencode2', 'opencode'].map((bin) => `${bin} api --standalone GET /api/experimental/usage/limits`), 'agy --version', ...CODEX_ACCOUNT_READS, ...PASEO_ROW_READS];
 
-/** Playwright globalSetup: stubs first on the runner's PATH; the returned teardown fails the run if any was called, but for a window's usage reads (`WINDOW_READS`). */
+/** Playwright globalSetup: stubs first on the runner's PATH; the returned teardown fails the run if any was called, but for a window's own read-only calls (`WINDOW_READS`). */
 export default async function guardAgentClis(): Promise<() => Promise<void>> {
   const existing = process.env[AGENT_CLI_STUBS_ENV];
   if (existing && (process.env.PATH ?? '').split(delimiter)[0] === existing) return async () => {};
@@ -116,7 +120,7 @@ export default async function guardAgentClis(): Promise<() => Promise<void>> {
   process.env.PATH = [dir, process.env.PATH ?? ''].filter(Boolean).join(delimiter);
   process.env[AGENT_CLI_STUBS_ENV] = dir;
   return async () => {
-    // Every Inbox window reads usage when it opens, and on the runner's PATH those reads land here and answer "not installed". The stub comes first, so no real one ran.
+    // A window reads usage when it opens, and Paseo's state in Settings, Agents. On the runner's PATH those reads land here and answer "not installed". The stub comes first, so no real one ran.
     const calls = agentCliCalls(dir).filter((call) => !WINDOW_READS.includes(call));
     // Only the log goes: the stubs stay (in the OS temp dir), so an Inbox a crashed spec left running still finds a stub.
     rmSync(join(dir, LOG), { force: true });

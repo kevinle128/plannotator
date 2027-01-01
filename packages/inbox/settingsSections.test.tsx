@@ -126,6 +126,8 @@ beforeEach(() => {
   requests.length = 0;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     requests.push(`${init?.method ?? 'GET'} ${String(input)}`);
+    // The Agents section's Paseo check runs the `paseo` on the Inbox's PATH: answered here, so this test starts none.
+    if (String(input).endsWith('/api/inbox/agents/paseo')) return Response.json({ state: 'not_found' });
     const answer = await call(current!.port, String(input), init?.method ?? 'GET', init?.body ? String(init.body) : undefined);
     return new Response(answer.text, { status: answer.status, headers: { 'Content-Type': 'application/json' } });
   }) as typeof fetch;

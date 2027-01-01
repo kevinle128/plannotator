@@ -17,6 +17,7 @@ import { FoldChev } from '@plannotator/ui/components/inbox-thread/FoldChev';
 import { HostMark, Icon } from '../icons';
 import { ConnectPicker } from './ConnectPicker';
 import { LaunchSettingsFile } from './LaunchSettingsFile';
+import { PaseoAgentGroup } from './PaseoAgentGroup';
 import { T3AgentGroup } from './T3AgentGroup';
 import { CommandLine, CopyCommand, Fold, OpenCodeQuiet, OpenCodeWords, openCodeCommand, ReloadCopy, ReloadLead, type ReloadSpec } from './RestartNote';
 import type { InboxReloadRuntime } from '@plannotator/core/inbox-types';
@@ -967,7 +968,7 @@ export function AgentsSettings({
   const piAndOmp = model.agents.some((row) => row.id === 'pi' && row.detected) && model.agents.some((row) => row.id === 'oh-my-pi' && row.detected);
   const detected = model.agents.filter((row) => row.detected);
   const undetected = model.agents.filter((row) => !row.detected && !row.tool);
-  // T3 Code runs Claude and Codex threads: its group follows theirs.
+  // T3 Code and Paseo run Claude and Codex: their groups follow theirs.
   const t3After = (shown.find((row) => row.id === 'codex') ?? shown.find((row) => row.id === 'claude-code'))?.id;
 
   const change = async (agent: InboxAgentId, input: Change) => {
@@ -1041,6 +1042,7 @@ export function AgentsSettings({
             {...(model.sessions && (row.id === 'claude-code' || row.id === 'pi' || row.id === 'opencode') && model.sessions[row.id] ? { sessions: model.sessions[row.id] } : {})}
           />
           {row.id === t3After && model.t3 && <T3AgentGroup t3={model.t3} />}
+          {row.id === t3After && <PaseoAgentGroup />}
           </Fragment>
         ))}
         {detected.length === 0 && (
