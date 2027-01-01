@@ -60,6 +60,7 @@ import {
   INBOX_MUSE_SETTINGS_SEED,
   museMcpEntry,
   museMcpKey,
+  INBOX_PASEO_AGENT_ENV,
 } from "@plannotator/core/inbox-types";
 import {
   configuredInboxTool,
@@ -1861,6 +1862,8 @@ export interface InboxAgentRecord {
   at: string;
   /** An `added`/`found` entry that is no longer there: never added back by itself. */
   removed_outside_at?: string;
+  /** Codex refused the settings with the line that passes a Paseo agent's id on: each later start tries it again. */
+  paseo_line_failed?: true;
 }
 
 export interface InboxAgentsFile {
@@ -2041,6 +2044,76 @@ function staleEntry(argv: readonly string[], command: readonly string[] | null, 
 }
 
 /**
+ * Codex starts an MCP program with only a few variables, without `PASEO_AGENT_ID`, so a Paseo agent's question through
+ * the Inbox tool would be filed as plain Codex's. `codex mcp add` has no option that passes a variable on by its name
+ * (`--env` writes a value), so that one line goes into the entry the Inbox added. The entry stays as `codex mcp add` wrote
+ * it where the line can't go in, or where Codex then won't read the file (one that does not know the key refuses all
+ * of it). `ok`: the line is in and Codex read it; `failed`: Codex's check did not work; null: no line was written.
+ */
+async function passPaseoAgentToCodex(e: AgentEnvironment, bin: string, timeoutMs: number): Promise<"ok" | "failed" | null> {
+  const path = join(codexHome(e), "config.toml");
+  const read = readAgentFile(path);
+  if (read.kind !== "file" || !writableFile(read.target, read.mode)) return null;
+  const headers = [...read.text.matchAll(/^\[mcp_servers\.plannotator-inbox\](?=\r?$)/gm)];
+  if (headers.length !== 1) return null;
+  const end = headers[0]!.index + headers[0]![0].length;
+  const eol = read.text.startsWith("\r\n", end) ? "\r\n" : "\n";
+  const text = `${read.text.slice(0, end)}${eol}env_vars = [${JSON.stringify(INBOX_PASEO_AGENT_ENV)}]${read.text.slice(end)}`;
+  try {
+    // The one new key and nothing else, by Codex's own format: a header inside a string would not parse to this.
+    const expected = Bun.TOML.parse(read.text) as { mcp_servers?: Record<string, Record<string, unknown>> };
+    const entry = expected.mcp_servers?.[NAME];
+    if (!entry || "env_vars" in entry) return null;
+    entry.env_vars = [INBOX_PASEO_AGENT_ENV];
+    if (!Bun.deepEquals(Bun.TOML.parse(text), expected)) return null;
+    writeAgentFileAtomic(read.target, withBom(text, read.bom), read.mode);
+  } catch {
+    return null;
+  }
+  const ran = await e.run([bin, "mcp", "get", NAME], { timeoutMs });
+  if (!ran.timedOut && ran.exitCode === 0) return "ok";
+  const now = readAgentFile(path);
+  // Saved by someone else since: theirs now, left as it is.
+  if (now.kind !== "file" || now.text !== text || now.bom !== read.bom) return "failed";
+  try {
+    writeAgentFileAtomic(now.target, withBom(read.text, read.bom), read.mode);
+  } catch {
+    // Not written back (a full disk): nothing else here can.
+  }
+  return "failed";
+}
+
+/**
+ * The line Codex refused when the Inbox added its entry (`paseo_line_failed`), tried again: only for that entry, still
+ * as `codex mcp add` wrote it, in the file this run uses. `record` is the one this run has just written. Nothing is
+ * said; the note goes once Codex takes the line or the entry has one already.
+ */
+async function retryPaseoLine(spec: AgentSpec, options: ConnectOptions, record: InboxAgentRecord | undefined, timeoutMs: number): Promise<void> {
+  const e = options.environment;
+  if (!record?.paseo_line_failed || record.state !== "added" || record.reach !== "mcp" || record.removed_outside_at) return;
+  const file = spec.file(e);
+  if (record.path === null || file === null || !samePlace(record.path, file)) return;
+  const raw = spec.raw(e);
+  if (raw?.kind !== "value" || !sameArgv(entryArgv(raw.value) ?? [], record.command ?? [])) return;
+  const before = structuredClone(record);
+  const keys = Object.keys(raw.value as object);
+  if (!keys.includes("env_vars")) {
+    // One more key is a change the person made.
+    if (keys.some((key) => key !== "command" && key !== "args")) return;
+    const bin = e.which("codex");
+    if (!bin || timeoutMs <= 0 || options.signal?.aborted) return;
+    const stoppable: AgentEnvironment = { ...e, run: (argv, runOptions) => e.run(argv, { ...runOptions, signal: options.signal }) };
+    if ((await passPaseoAgentToCodex(stoppable, bin, timeoutMs)) !== "ok") return;
+  }
+  // Settings writes the same records: read again and written with no wait between, and only while this one is unchanged.
+  const fresh = readInboxAgents(options.dataDir);
+  const now = fresh.agents[spec.id];
+  if (!now || !Bun.deepEquals(now, before)) return;
+  delete now.paseo_line_failed;
+  writeInboxAgents(options.dataDir, fresh);
+}
+
+/**
  * Connect one agent. `force`: the person's own switch (Settings), which adds
  * the entry whatever the record says; the run itself only reaches agents with
  * no record, and `stale` ones (`staleEntry`: rewritten to this command). Never
@@ -2113,7 +2186,8 @@ async function connectOne(spec: AgentSpec, options: ConnectOptions, at: string, 
   if (after.kind !== "ours") {
     return { kind: "failed", reason: `${way.bin} mcp add ran, but ${displayPath(file, e)} does not have the entry`, path: file };
   }
-  return { kind: "added", record: { state: "added", reach: "mcp", path: file, command, at } };
+  const line = spec.id === "codex" ? await passPaseoAgentToCodex(e, bin, timeoutMs) : null;
+  return { kind: "added", record: { state: "added", reach: "mcp", path: file, command, at, ...(line === "failed" ? { paseo_line_failed: true } : {}) } };
 }
 
 async function finishToolConnect(e: AgentEnvironment, then: ToolConnectStep, timeoutMs: number): Promise<string | null> {
@@ -2209,6 +2283,7 @@ function startAgentInstall(id: InboxAgentId, step: ToolConnectStep, options: Con
  * when its reason changes).
  */
 export async function connectInboxAgents(options: ConnectOptions): Promise<InboxConnectReport> {
+  const began = Date.now();
   const now = options.now ?? (() => new Date());
   const at = now().toISOString();
   const e = options.environment;
@@ -2438,6 +2513,14 @@ export async function connectInboxAgents(options: ConnectOptions): Promise<Inbox
     if (!startAgentInstall(install.id, install.step, options)) report.installing = (report.installing ?? []).filter((id) => id !== install.id);
   }
   if (report.installing?.length === 0) delete report.installing;
+  // Not for a Codex this run connected (that was its one check) or leaves alone.
+  const codex = pending.find((spec) => spec.id === "codex");
+  if (codex && !toConnect.includes(codex)) {
+    const left = deadline - (Date.now() - began);
+    await retryPaseoLine(codex, options, file.agents.codex, Math.min(options.agentTimeoutMs ?? INBOX_CONNECT_AGENT_TIMEOUT_MS, left)).catch(() => {
+      // Not written (a full disk): the note stays for the next start.
+    });
+  }
   return report;
 }
 
@@ -3010,7 +3093,10 @@ export async function setInboxAgentReach(id: InboxAgentId, on: boolean, options:
         return `Plannotator's entry in ${old} could not be removed (${moved})${stays}`;
       }
     }
-    if ("record" in outcome && outcome.record) file.agents[id] = keepStrays(previous, outcome.record);
+    // An entry that was already there keeps the record that notes its refused line: "found" would read as the person's.
+    const noted = outcome.kind === "already" && previous?.paseo_line_failed && previous.state === "added" && !previous.removed_outside_at && previous.path !== null && samePlace(previous.path, spec.file(e) ?? "");
+    if (noted) file.agents[id] = previous!;
+    else if ("record" in outcome && outcome.record) file.agents[id] = keepStrays(previous, outcome.record);
     else if (previous) delete file.agents[id];
     // Turned on by the person: also a trusted sender again, even after a revoke in Qwen (its grant moves with the
     // entry, to this Qwen home). A failure leaves it reached through MCP, and is said.

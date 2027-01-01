@@ -15,6 +15,9 @@ import {
   codexHome,
   geminiDir,
   connectInboxAgents,
+  forgetInboxAgents,
+  setInboxAgentReach,
+  writeInboxAgents,
   createAgentEnvironmentFor,
   devinDir,
   formatConnectReport,
@@ -694,9 +697,10 @@ describe("an entry Plannotator added, once its command changed", () => {
     expect(report.updated).toEqual(["codex", "cursor"]);
     expect(report.added).toEqual([]);
     expect(formatConnectReport(report)).toEqual(["The plannotator-inbox entry Plannotator added for Codex and Cursor now runs this Plannotator."]);
-    expect(fake.calls().slice(-2)).toEqual([
+    expect(fake.calls().slice(-3)).toEqual([
       { name: "codex", args: ["mcp", "remove", "plannotator-inbox"] },
       { name: "codex", args: ["mcp", "add", "plannotator-inbox", "--", ...OURS] },
+      { name: "codex", args: ["mcp", "get", "plannotator-inbox"] },
     ]);
     expect(readCodexEntry(join(fake.home, ".codex", "config.toml"))).toEqual({ kind: "ours", argv: OURS });
     expect(JSON.parse(readFileSync(cursorFile(), "utf8")).mcpServers).toEqual({ other: { command: "x" }, "plannotator-inbox": { command: SELF[0], args: ["inbox", "mcp"] } });
@@ -742,7 +746,10 @@ describe("an entry Plannotator added, once its command changed", () => {
     saveConfig({ inboxMcpCommand: WRAP });
     const report = await connectAs(SELF);
     expect(report.updated).toEqual(["codex", "cursor"]);
-    expect(fake.calls().slice(-1)).toEqual([{ name: "codex", args: ["mcp", "add", "plannotator-inbox", "--", ...WRAP] }]);
+    expect(fake.calls().slice(-2)).toEqual([
+      { name: "codex", args: ["mcp", "add", "plannotator-inbox", "--", ...WRAP] },
+      { name: "codex", args: ["mcp", "get", "plannotator-inbox"] },
+    ]);
     expect(JSON.parse(readFileSync(cursorFile(), "utf8")).mcpServers["plannotator-inbox"]).toEqual({ command: WRAP[0], args: WRAP.slice(1) });
     expect(readInboxAgents(dataDir).agents.cursor).toMatchObject({ state: "added", command: WRAP });
     // The override's own program is not on disk either, but the entry already runs it: never taken out again.
@@ -908,7 +915,8 @@ describe("a CLI is asked what it is before it is handed an mcp add", () => {
     expect(report.added).toEqual(["codex"]);
     expect(Date.now() - started).toBeLessThan(6000);
     // A CLI that exited by itself keeps the daemon it started (unchanged); this test ends it.
-    expect(fake.stopAll().map((p) => p.args)).toEqual([["--fake-grandchild"]]);
+    // One from `mcp add`, one from the `mcp get` that reads the settings back.
+    expect(fake.stopAll().map((p) => p.args)).toEqual([["--fake-grandchild"], ["--fake-grandchild"]]);
   });
 });
 
@@ -1041,5 +1049,413 @@ describe("a JSON edit changes only the one entry", () => {
     const report = await connect();
     expect(report.failed[0]!.reason).toContain("twice");
     expect(readFileSync(cursor(), "utf8")).toBe(before);
+  });
+});
+
+describe("Codex passes the Paseo agent id to the Inbox tool", () => {
+  const LINE = 'env_vars = ["PASEO_AGENT_ID"]\n';
+  const config = () => join(fake.home, ".codex", "config.toml");
+  const OTHERS = '# mine\nmodel   =  "gpt-6"\n\n[mcp_servers.other]\ncommand="x"   # keep\nargs = [ "a" ,"b" ]\n\n[profiles.deep]\nmodel = "o"';
+  const mcpCalls = () => fake.calls().filter((call) => call.name === "codex" && call.args[0] === "mcp").map((call) => call.args[1]);
+  const settings = (text: string) => {
+    mkdirSync(dirname(config()), { recursive: true });
+    writeFileSync(config(), text);
+  };
+  /** config.toml as `codex mcp add` alone leaves `before`, run in a Codex home of its own. */
+  async function addAlone(before: string, extra: Record<string, string> = {}): Promise<string> {
+    const home = join(fake.root, "add-alone");
+    mkdirSync(home, { recursive: true });
+    if (before) writeFileSync(join(home, "config.toml"), before);
+    const e = environment({ ...extra, CODEX_HOME: home });
+    expect((await e.run([e.which("codex")!, "mcp", "add", "plannotator-inbox", "--", ...SELF, "inbox", "mcp"], { timeoutMs: 10_000 })).exitCode).toBe(0);
+    return readFileSync(join(home, "config.toml"), "utf8");
+  }
+
+  test("the entry names the variable, and the file has no value of it", async () => {
+    fake.install("codex");
+    const id = "7c1e4b0a-2f9d-4a6b-8c3e-5d1f7a9b2c4e";
+    expect((await connect({ PASEO_AGENT_ID: id })).added).toEqual(["codex"]);
+    const text = readFileSync(config(), "utf8");
+    expect(Bun.TOML.parse(text)).toEqual({ mcp_servers: { "plannotator-inbox": { command: SELF[0], args: ["inbox", "mcp"], env_vars: ["PASEO_AGENT_ID"] } } });
+    expect(text).not.toContain(id);
+  });
+
+  test("every other byte is as `codex mcp add` alone leaves it", async () => {
+    fake.install("codex");
+    settings(OTHERS);
+    const alone = await addAlone(OTHERS);
+    await connect();
+    const text = readFileSync(config(), "utf8");
+    expect(text).toContain(LINE);
+    expect(text.replace(LINE, "")).toBe(alone);
+  });
+
+  test("through a link: the link stays, its file keeps its mode, and every other byte is as before", async () => {
+    fake.install("codex");
+    const real = join(fake.root, "dotfiles", "codex.toml");
+    mkdirSync(dirname(real), { recursive: true });
+    writeFileSync(real, OTHERS);
+    chmodSync(real, 0o640);
+    mkdirSync(dirname(config()), { recursive: true });
+    symlinkSync(real, config());
+    const alone = await addAlone(OTHERS);
+    await connect();
+    expect(lstatSync(config()).isSymbolicLink()).toBe(true);
+    expect(statSync(real).mode & 0o777).toBe(0o640);
+    expect(readFileSync(real, "utf8").replace(LINE, "")).toBe(alone);
+    expect(readFileSync(real, "utf8")).toContain(LINE);
+  });
+
+  test.each([
+    ["the person's own, running this Inbox", `[mcp_servers.plannotator-inbox]\ncommand = "${SELF[0]}"   # mine\nargs = ["inbox","mcp"]\n`],
+    ["one that runs something else", '[mcp_servers.plannotator-inbox]\ncommand = "/home/me/other"\n'],
+  ])("an entry that exists already is not touched: %s", async (_name, text) => {
+    fake.install("codex");
+    settings(text);
+    await connect();
+    expect(readFileSync(config(), "utf8")).toBe(text);
+    expect(mcpCalls()).toEqual([]);
+  });
+
+  test("the Inbox's own entry with an old path is replaced, and the new one has the line", async () => {
+    fake.install("codex");
+    const connectAs = (selfCommand: readonly string[]) => connectInboxAgents({ dataDir, selfCommand, environment: environment() });
+    await connectAs(["/old/place/plannotator"]);
+    settings(readFileSync(config(), "utf8").replace(LINE, ""));
+    expect((await connectAs(SELF)).updated).toEqual(["codex"]);
+    expect(Bun.TOML.parse(readFileSync(config(), "utf8"))).toEqual({ mcp_servers: { "plannotator-inbox": { command: SELF[0], args: ["inbox", "mcp"], env_vars: ["PASEO_AGENT_ID"] } } });
+  });
+
+  test.each([
+    ["does not read the file", "refuse"],
+    ["does not answer in time", "hang"],
+  ])("Codex %s with the line: the file is again what `codex mcp add` wrote, and Codex counts as connected", async (_name, mode) => {
+    fake.install("codex");
+    settings(OTHERS);
+    const alone = await addAlone(OTHERS);
+    const report = await connect({ FAKE_CODEX_GET: mode }, { agentTimeoutMs: 3_000 });
+    expect(mcpCalls()).toContain("get");
+    expect(report.added).toEqual(["codex"]);
+    expect(readFileSync(config(), "utf8")).toBe(alone);
+    await expectNoFakeRunning();
+  });
+
+  test("the file was saved by someone else in between: it is left as it is", async () => {
+    fake.install("codex");
+    const alone = await addAlone("");
+    expect((await connect({ FAKE_CODEX_GET: "changed" })).added).toEqual(["codex"]);
+    const text = readFileSync(config(), "utf8");
+    expect(text).toContain(LINE);
+    expect(text.replace(LINE, "")).toBe(`${alone}# saved meanwhile\n`);
+  });
+
+  test.each([
+    ["a table written another way", { FAKE_CODEX_TABLE: "quoted" }],
+    ["a read-only file", { FAKE_CODEX_READ_ONLY: "1" }],
+  ] as [string, Record<string, string>][])("%s gets no line, and Codex is connected as before", async (_name, extra) => {
+    fake.install("codex");
+    const alone = await addAlone("", extra);
+    expect((await connect(extra)).added).toEqual(["codex"]);
+    expect(readFileSync(config(), "utf8")).toBe(alone);
+    expect(mcpCalls()).not.toContain("get");
+  });
+
+  test("uninstall leaves nothing of the entry", async () => {
+    fake.install("codex");
+    await connect();
+    expect(readFileSync(config(), "utf8")).toContain(LINE);
+    for (const item of planInboxAgentRemoval(dataDir, environment(), OURS).items) expect(await item.apply()).toBeNull();
+    const text = readFileSync(config(), "utf8");
+    expect(text).not.toContain("plannotator-inbox");
+    expect(text).not.toContain("env_vars");
+  });
+});
+
+describe("Codex gets the line at a later start when its first check failed", () => {
+  const LINE = 'env_vars = ["PASEO_AGENT_ID"]\n';
+  const REFUSE = { FAKE_CODEX_GET: "refuse" };
+  const config = () => join(fake.home, ".codex", "config.toml");
+  const text = () => readFileSync(config(), "utf8");
+  const record = () => readInboxAgents(dataDir).agents.codex!;
+  /** A program that is there on disk: an entry whose program is gone counts as one to rewrite, not to try again. */
+  const self = () => {
+    const path = join(fake.root, "plannotator");
+    if (!existsSync(path)) writeFileSync(path, "");
+    return [path];
+  };
+  const connect = (extra: Record<string, string> = {}, limits: { agentTimeoutMs?: number; totalTimeoutMs?: number } = {}) =>
+    connectInboxAgents({ dataDir, selfCommand: self(), environment: environment(extra), ...limits });
+  /** The `codex mcp` commands run since this was called, by their verb. */
+  function codexRuns() {
+    const seen = fake.calls().length;
+    return () => fake.calls().slice(seen).filter((call) => call.name === "codex" && call.args[0] === "mcp").map((call) => call.args[1]);
+  }
+  /** A first start whose check failed: the entry is as `codex mcp add` wrote it, and the record notes it. */
+  async function firstStartRefused() {
+    fake.install("codex");
+    expect((await connect(REFUSE)).added).toContain("codex");
+    expect(record().paseo_line_failed).toBe(true);
+    expect(text()).not.toContain("env_vars");
+    return text();
+  }
+  function setRecord(change: (value: NonNullable<ReturnType<typeof record>>) => void) {
+    const file = readInboxAgents(dataDir);
+    change(file.agents.codex!);
+    writeInboxAgents(dataDir, file);
+  }
+  /** An environment whose next `codex mcp get` waits until the test lets it go. */
+  function holdingTheCheck(extra: Record<string, string> = {}) {
+    const real = environment(extra);
+    let release!: () => void;
+    let started!: () => void;
+    const running = new Promise<void>((done) => (started = done));
+    const gate = new Promise<void>((done) => (release = done));
+    const held: AgentEnvironment = {
+      ...real,
+      run: async (argv, options) => {
+        if (argv[1] === "mcp" && argv[2] === "get") {
+          started();
+          await gate;
+        }
+        return real.run(argv, options);
+      },
+    };
+    return { environment: held, running, release };
+  }
+  const start = (options: Partial<Parameters<typeof connectInboxAgents>[0]> = {}) => connectInboxAgents({ dataDir, selfCommand: self(), environment: environment(), ...options });
+  const turn = (id: "codex" | "cursor", on: boolean, extra: Record<string, string> = {}) => setInboxAgentReach(id, on, { dataDir, selfCommand: self(), environment: environment(extra) });
+
+  test("the next start adds it, changes no other byte, says nothing and drops the note", async () => {
+    mkdirSync(dirname(config()), { recursive: true });
+    writeFileSync(config(), '# mine\nmodel   =  "gpt-6"\n\n[mcp_servers.other]\ncommand="x"   # keep');
+    const before = await firstStartRefused();
+    const runs = codexRuns();
+    const report = await connect();
+    expect(report.already).toEqual(["codex"]);
+    expect(report.added).toEqual([]);
+    expect(formatConnectReport(report)).toEqual([]);
+    expect(runs()).toEqual(["get"]);
+    expect(text()).toContain(LINE);
+    expect(text().replace(LINE, "")).toBe(before);
+    expect(record().paseo_line_failed).toBeUndefined();
+    expect(record().state).toBe("added");
+  });
+
+  test.each([
+    ["refuses again", "refuse", {}],
+    ["does not answer in time", "hang", { agentTimeoutMs: 3_000 }],
+  ] as const)("Codex %s: the file is as before the try, and every start tries again", async (_name, mode, limits) => {
+    const before = await firstStartRefused();
+    for (let later = 0; later < 2; later++) {
+      const runs = codexRuns();
+      const report = await connect({ FAKE_CODEX_GET: mode }, limits);
+      expect(report.already).toEqual(["codex"]);
+      expect(runs()).toEqual(["get"]);
+      expect(text()).toBe(before);
+      expect(record().paseo_line_failed).toBe(true);
+    }
+    await expectNoFakeRunning();
+  });
+
+  test.each([
+    ["one the person made (only found)", () => setRecord((value) => (value.state = "found"))],
+    ["one with no record", () => {
+      const file = readInboxAgents(dataDir);
+      delete file.agents.codex;
+      writeInboxAgents(dataDir, file);
+    }],
+    ["one the person gave another key", () => writeFileSync(config(), text().replace("[mcp_servers.plannotator-inbox]\n", "[mcp_servers.plannotator-inbox]\nenabled = true\n"))],
+    ["one that runs another command", () => writeFileSync(config(), text().replace(self()[0]!, "/home/me/bin/plannotator"))],
+  ] as [string, () => void][])("an entry that is not as the Inbox made it is left alone: %s", async (_name, change) => {
+    await firstStartRefused();
+    change();
+    const before = text();
+    const runs = codexRuns();
+    await connect();
+    expect(text()).toBe(before);
+    expect(runs()).toEqual([]);
+  });
+
+  test("once the line is in, a later start runs no check and changes nothing", async () => {
+    await firstStartRefused();
+    await connect();
+    const before = text();
+    const runs = codexRuns();
+    await connect();
+    expect(text()).toBe(before);
+    expect(runs()).toEqual([]);
+  });
+
+  test("a line the person put in ends it: the note goes, the file stays, no check runs", async () => {
+    await firstStartRefused();
+    writeFileSync(config(), text().replace("[mcp_servers.plannotator-inbox]\n", '[mcp_servers.plannotator-inbox]\nenv_vars = ["PASEO_AGENT_ID", "HOME"]\n'));
+    const before = text();
+    const runs = codexRuns();
+    await connect();
+    expect(text()).toBe(before);
+    expect(runs()).toEqual([]);
+    expect(record().paseo_line_failed).toBeUndefined();
+  });
+
+  test("the Inbox stopping during a later try keeps the note and leaves the file as before", async () => {
+    const before = await firstStartRefused();
+    const stop = new AbortController();
+    const held = holdingTheCheck({ FAKE_CODEX_GET: "hang" });
+    const run = start({ environment: held.environment, signal: stop.signal });
+    await held.running;
+    stop.abort();
+    held.release();
+    await run;
+    expect(text()).toBe(before);
+    expect(record().paseo_line_failed).toBe(true);
+    await expectNoFakeRunning();
+  });
+
+  test("the step's total limit ends a later try too", async () => {
+    const before = await firstStartRefused();
+    const began = Date.now();
+    const runs = codexRuns();
+    await connect({ FAKE_CODEX_GET: "hang" }, { totalTimeoutMs: 3_000, agentTimeoutMs: 20_000 });
+    expect(runs()).toEqual(["get"]);
+    expect(Date.now() - began).toBeLessThan(12_000);
+    expect(text()).toBe(before);
+    expect(record().paseo_line_failed).toBe(true);
+    await expectNoFakeRunning();
+  });
+
+  test.each([
+    ["an entry of an older Plannotator, with no note", async () => {
+      await firstStartRefused();
+      setRecord((value) => delete value.paseo_line_failed);
+    }],
+    ["a line the person deleted", async () => {
+      fake.install("codex");
+      await connect();
+      expect(text()).toContain(LINE);
+      writeFileSync(config(), text().replace(LINE, ""));
+    }],
+  ] as [string, () => Promise<void>][])("stays as it is: %s", async (_name, setUp) => {
+    await setUp();
+    const before = text();
+    const runs = codexRuns();
+    expect((await connect()).already).toEqual(["codex"]);
+    expect(text()).toBe(before);
+    expect(runs()).toEqual([]);
+  });
+
+  test("turned off, or uninstalled, nothing of the entry or the note is left", async () => {
+    await firstStartRefused();
+    expect(await turn("codex", false)).toBeNull();
+    expect(text()).not.toContain("plannotator-inbox");
+    expect(record().paseo_line_failed).toBeUndefined();
+
+    expect(await turn("codex", true, REFUSE)).toBeNull();
+    expect(record().paseo_line_failed).toBe(true);
+    for (const item of planInboxAgentRemoval(dataDir, environment(), [...self(), "inbox", "mcp"]).items) expect(await item.apply()).toBeNull();
+    forgetInboxAgents(dataDir, ["codex"]);
+    expect(text()).not.toContain("plannotator-inbox");
+    expect(text()).not.toContain("env_vars");
+    expect(readInboxAgents(dataDir).agents.codex).toBeUndefined();
+  });
+
+  test("with CODEX_HOME naming another folder, neither file changes and the note stays", async () => {
+    const before = await firstStartRefused();
+    const other = join(fake.root, "other-codex");
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, "config.toml"), before);
+    const runs = codexRuns();
+    await connect({ CODEX_HOME: other });
+    expect(text()).toBe(before);
+    expect(readFileSync(join(other, "config.toml"), "utf8")).toBe(before);
+    expect(runs()).toEqual([]);
+    expect(record().paseo_line_failed).toBe(true);
+  });
+
+  test.each([
+    ["works", {}],
+    ["fails", REFUSE],
+  ] as [string, Record<string, string>][])("Codex turned off while a later check runs stays off when the check %s", async (_name, extra) => {
+    await firstStartRefused();
+    const held = holdingTheCheck(extra);
+    const run = start({ environment: held.environment });
+    await held.running;
+    expect(await turn("codex", false)).toBeNull();
+    held.release();
+    await run;
+    expect(record().state).toBe("off");
+    expect(record().paseo_line_failed).toBeUndefined();
+    expect(text()).not.toContain("plannotator-inbox");
+  });
+
+  test("Codex turned off and on again while a later check runs keeps the record Settings wrote", async () => {
+    await firstStartRefused();
+    const held = holdingTheCheck();
+    const run = start({ environment: held.environment });
+    await held.running;
+    expect(await turn("codex", false)).toBeNull();
+    expect(await turn("codex", true, REFUSE)).toBeNull();
+    const written = record();
+    expect(written.paseo_line_failed).toBe(true);
+    held.release();
+    await run;
+    expect(record()).toEqual(written);
+  });
+
+  test("another agent switched while a later check runs keeps its new record", async () => {
+    mkdirSync(join(fake.home, ".cursor"), { recursive: true });
+    await firstStartRefused();
+    const held = holdingTheCheck();
+    const run = start({ environment: held.environment });
+    await held.running;
+    expect(await turn("cursor", false)).toBeNull();
+    held.release();
+    await run;
+    expect(readInboxAgents(dataDir).agents.cursor?.state).toBe("off");
+    expect(text()).toContain(LINE);
+    expect(record().paseo_line_failed).toBeUndefined();
+  });
+
+  test.each([
+    ["fails", REFUSE],
+    ["works", {}],
+  ] as [string, Record<string, string>][])("Codex turned on while its entry is there and a later check runs, which %s", async (name, extra) => {
+    const before = await firstStartRefused();
+    const held = holdingTheCheck(extra);
+    const run = start({ environment: held.environment });
+    await held.running;
+    expect(await turn("codex", true)).toBeNull();
+    held.release();
+    await run;
+    if (name === "works") {
+      expect(text()).toContain(LINE);
+      expect(record().paseo_line_failed).toBeUndefined();
+      return;
+    }
+    expect(text()).toBe(before);
+    expect(record().paseo_line_failed).toBe(true);
+    const runs = codexRuns();
+    await connect();
+    expect(runs()).toEqual(["get"]);
+    expect(text()).toContain(LINE);
+  });
+
+  test("turning on an entry that is there keeps the note, and the next start tries again", async () => {
+    await firstStartRefused();
+    expect(await turn("codex", true)).toBeNull();
+    expect(record()).toMatchObject({ state: "added", paseo_line_failed: true });
+    const runs = codexRuns();
+    await connect();
+    expect(runs()).toEqual(["get"]);
+    expect(text()).toContain(LINE);
+  });
+
+  test("a first start whose check fails runs one check, and a run that leaves Codex alone runs none", async () => {
+    const all = codexRuns();
+    await firstStartRefused();
+    expect(all().filter((verb) => verb === "get")).toHaveLength(1);
+    const runs = codexRuns();
+    await start({ except: ["codex"] });
+    expect(runs()).toEqual([]);
+    expect(record().paseo_line_failed).toBe(true);
   });
 });

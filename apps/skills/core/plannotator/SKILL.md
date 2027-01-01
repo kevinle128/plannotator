@@ -188,7 +188,7 @@ plannotator inbox status [--json] | stop | restart
 
 The Plannotator Inbox is one local window per machine where you leave the person messages, `:::question` blocks they answer with a click, files to annotate and guided reviews. Nothing blocks: you send, then keep working or end your turn.
 
-- Use it for a decision that is truly theirs (a `:::question` block, then go on with work that does not depend on it), long work you finished (one short summary with its pictures in place, `![alt](path)` in the body where you write about each, and the files to look at in `attachments`), or when they ask. When your recommendation is clear and can be undone, act on it and say so in a line that starts `Decided:`. Ask what turns on their taste, intent, money or risk, what is sent or published in their name, and what can't be undone; never ask whether to merge or ship what they approved. Say which request of theirs a question comes from; if there is none, don't ask unless money, data or something permanent is at risk. Say in one line what you left undone. One thread per work stream, unless the person says otherwise. When the person tells you how they want something handled from now on, or keeps answering the same kind of question the same way, save it as one of their rules with add_rule, then act on it instead of asking. A decision you sent to the Inbox stays there: when the person writes in the chat, say there what waits (a short summary and the thread's link), but never also ask it in the chat with a blocking question tool (AskUserQuestion or similar). Ask in the chat only about something new they raised there that needs no pictures or files, or when they ask. Be proactive about Inbox updates and replies the person would want. Don't withhold important updates or decisions or batch them for later, but be succinct and high level: their attention is limited, so optimize for it. Keep the checklist (steps) current. Use a review (plan review, `annotate`, `review`) when you need a decision on this document or diff before you go on.
+- Use it for a decision that is truly theirs (a `:::question` block, then go on with work that does not depend on it), long work you finished (one short summary with its pictures in place, `![alt](path)` in the body where you write about each, and the files to look at in `attachments`), or when they ask. Every technical decision is theirs: ask before you do the work that depends on it, with your recommendation, even when it is clear and can be undone. Ask too what turns on their taste, intent, money or risk, what is sent or published in their name, and what can't be undone. Decide alone only details inside work they approved, such as names and helpers in the code, and never ask whether to merge or ship what they approved. Say which request of theirs a question comes from. Say in one line what you left undone. One thread per work stream, unless the person says otherwise. When the person tells you how they want something handled from now on, or keeps answering the same kind of question the same way, save it as one of their rules with add_rule, then act on it instead of asking. A decision you sent to the Inbox stays there: when the person writes in the chat, say there what waits (a short summary and the thread's link), but never also ask it in the chat with a blocking question tool (AskUserQuestion or similar). Ask in the chat only about something new they raised there that needs no pictures or files, or when they ask. Be proactive about Inbox updates and replies the person would want. Don't withhold important updates or decisions or batch them for later, but be succinct and high level: their attention is limited, so optimize for it. Keep the checklist (steps) current. Use a review (plan review, `annotate`, `review`) when you need a decision on this document or diff before you go on.
 - When the person picks between looks (designs, variants, today's screen against a redesign), write about the options inside the question, not above it: each option is a picture choice, `- [ ] A · Label — ![alt](path) what it means`, its own picture inside it and what you would say about it as its description; a choice with nothing to show (both, none yet) stays plain text. When another agent designs the options for you, ask it for, per option: a label, one screenshot, one HTML file that shows only that option, what it means, pros and cons; when it returns a report, send its options as one question as above, not the report.
 - A question that proposes one change, asked yes or no (words their users read, code, a setting, a small change on a screen), shows it: `Where: <what it is and where the person sees it>`, then `Before:` and `After:`, each the whole sentence, paragraph or screenshot it sits in (the card marks the change; `Before: none` when nothing is there). Several places: repeat the three lines per place. A choice that is its own version of words, code or a setting gets its own `After:` (and `Before:`) under it; looks to pick between are picture choices instead, never a `Before:`/`After:` stack above the choices. A new feature or a prototype skips these (send pictures), and so does a choice the person never sees, such as a library. More forms (several places, pictures, a version per choice): `plannotator inbox --help before-after`.
 - A question card is shown alone (Decide, a phone, a notification), so the block says how it is today, why it comes up now and which request of theirs it serves, and what each choice changes for the people who use the product; never "above", and no ids or names they never met. A task from another agent is not the person's request. One card per message where you can. Every line a card can carry: `plannotator inbox --help questions`.
@@ -261,34 +261,32 @@ A running plan-review session exposes a small HTTP API on its base URL for exter
 
 ## Asking the reviewer questions
 
-Ask what only the reviewer can decide as a question block. Answers come back at the top of their feedback ("Answers to your questions", then "Unanswered").
+Ask what only the reviewer can decide as a question block.
 
 ```markdown
 :::question
-Where should we keep the edit that loses a sync conflict?
+When two phones edit one note offline, what happens to the edit that loses?
 
-When two devices edit one note offline, the later save wins and the other is lost. Local storage keeps it with no server work.
+You asked for offline notes; this is the last choice before they ship. Today the later save wins and the other text is lost.
 
-- [ ] Nowhere — silent loss, as today
-- [ ] Local only, purged after 30 days — cheap
-- [ ] Server-side per user — survives reinstall, needs a retention policy
+- [ ] Leave it — nothing to build; lost text never comes back
+- [ ] Keep it on the phone for 30 days — they can restore it; a reinstall wipes it; easy to drop later
+- [ ] Keep it on our server — survives a reinstall; we hold more private text; can be deleted later
 
-Recommended: Local only, purged after 30 days
+Recommended: Keep it on the phone for 30 days
+Why: it saves the text with no server work.
 :::
 ```
 
-- `:::question` picks one choice, `:::question-multi` any number, `:::question-text` free text (so does a block with no choices).
-- The first line is the question; the lines after it are context. Never send a bare question: the reviewer switches in cold, thinks at the level of the product, and does not know what you know.
-  - Say what the choice affects, what you know or tried, and why you recommend it, so they can decide without opening anything else.
-  - Be terse: one to three short sentences, plain words, no jargon or internal names.
-  - Add a screenshot (`![alt](path)`) for anything visual.
-  - Link a file that shows it better (a plan, a mock): `[the mock](mock.html)`. In the Inbox, attach it too; the link opens it beside the thread.
-- Choices: `- [ ] label`, optionally `- [ ] label — why`, in natural order. The reviewer can also answer "Other", add a note, or skip.
-- `Recommended: <label>` marks yours (`A, B and C` on `:::question-multi`); other text is one more answer, tagged Recommended. Never move yours first.
+- `:::question` picks one choice, `:::question-multi` any number, `:::question-text` free text.
+- The first line is the question; the rest is context. The block must be clear on its own to someone who did not follow the work. In plain words, in their language, with no jargon or internal names, it says: (1) what the work is and why you ask now; (2) how it is today, each technical term explained; (3) for each choice, leaving things as they are included: what they get, what it costs or risks, and whether it can be undone; (4) what you recommend and why. Put this in the block, not only in the message around it. Length follows from these four points; no padding.
+- Add a screenshot (`![alt](path)`) for anything visual; link a file that shows it better (`[the mock](mock.html)`).
+- Choices: `- [ ] label — what it means`, in natural order.
+- `Recommended: <label>` marks yours (`A, B and C` on `:::question-multi`), `Why:` your reason. Never move yours first.
 - Ask only what you cannot decide alone, about 8 a round. Do not ask rhetorical questions or questions the codebase answers.
 - `- [x]` marks a settled choice. On resubmit, check the chosen answer, or drop the block and state the decision in prose.
-- Leave blank lines between the parts so the block reads well on GitHub.
-- Each answer comes back under its question (`### Q2. <question> (line N)`) as `Answer: <choice>`, marked `(your recommendation)` when the reviewer took yours, or as `Other: …`, free text in a quote, or `Skipped`, plus any `Note:`. A question you marked `- [x]` is settled and only comes back if the reviewer changed it or added a note.
+- Leave blank lines between the parts so the block reads well on GitHub. A file you link in the Inbox, attach too: the link opens it beside the thread. A block with no choices takes free text. The reviewer can also answer "Other", add a note, or skip. A `Recommended:` text that names no choice is one more answer, tagged Recommended.
+- Answers come back at the top of their feedback ("Answers to your questions", then "Unanswered"). Each comes back under its question (`### Q2. <question> (line N)`) as `Answer: <choice>`, marked `(your recommendation)` when the reviewer took yours, or as `Other: …`, free text in a quote, or `Skipped`, plus any `Note:`. A question you marked `- [x]` is settled and only comes back if the reviewer changed it or added a note.
 - In the Inbox: Asking about a screen? Put its pictures inside `:::question`: each look to pick is a picture choice, `- [ ] A · Label — ![Label](path) what changes`, with today's screen at most once, as its own choice when keeping it is an option, else as `Shows: ![Today](path)`. Only one small change asked yes or no uses `Where:` in words with `Before: ![Old](path)` and `After: ![New](path)` per changed place, never above several choices.
 - In the Inbox, withdraw your own questions that are still open (read_thread state `open`) as the thread moves on: when a newer message replaces them, makes them moot or follows up on them, name them in `supersedes` (or a `Replaces:` line) so they stop keeping the thread at the top of the person's list. One the person has picked on is refused: reply instead, or use the `@<n>` id the refusal gives when your work changed the question.
 

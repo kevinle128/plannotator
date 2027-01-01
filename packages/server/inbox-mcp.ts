@@ -47,9 +47,8 @@ import { LINKS_NOT_FOUND_MAX, linksNotFound, linksNotFoundText, type InboxSendLi
 import { SEND_WARNINGS_MAX, pagesNotShown, pagesNotShownText, questionMediaNotShown, questionMediaNotShownText, unaskedFileQuestionsText, type PageNotShown, type QuestionMediaNotShown } from "./inbox-send-warnings";
 import { questionsWithoutPictureChoices } from "./inbox-picture-choices";
 import { questionsPointingOut, questionsPointingOutText, type QuestionPointsOut } from "./inbox-question-points-out";
-import { questionsAboutLooks, questionsWithoutPictures, questionsWithoutPicturesText, type QuestionWithoutPictures } from "./inbox-question-pictures";
+import { questionsWithoutPictures, questionsWithoutPicturesText, type QuestionWithoutPictures } from "./inbox-question-pictures";
 import { attachedImagesNotInBody, attachedImagesNotInBodyText } from "@plannotator/shared/inbox/attached-images";
-import { inboxDoItText } from "@plannotator/shared/inbox/do-it";
 import { INBOX_LONG_MESSAGE_TEXT, isLongInboxMessage } from "@plannotator/shared/inbox/long-message";
 import { readInboxAttachmentQuestions } from "@plannotator/shared/inbox/attachment-questions";
 import { readInboxPictureItPage } from "@plannotator/shared/inbox/picture-it-page";
@@ -182,11 +181,17 @@ export const INBOX_STOP_EXAMPLE = [
   ":::question",
   "Which database password should I use for staging?",
   "",
+  "You asked for the new order history on staging, our private copy of the site for testing. To add it I must change staging's database, and that needs its password. Today I have none: the one in the project's settings was refused.",
+  "",
   "Stopped: can't run the migration without it",
   "Holds up: staging deploy; release notes",
   "",
-  "- [ ] The one in 1Password \"staging-db\"",
-  "- [ ] Make a new one",
+  "- [ ] The one in 1Password \"staging-db\" — nothing else changes; you copy it to me once, and can change it afterwards",
+  "- [ ] Make a new one — I need nothing from you, but the two test tools that use the old one stop until they get it; the old one can be put back",
+  "- [ ] Leave staging as it is — nothing changes, and the order history can't be tested there; you can pick another choice later",
+  "",
+  "Recommended: The one in 1Password \"staging-db\"",
+  "Why: it breaks nothing that works today.",
   ":::",
 ].join("\n");
 
@@ -201,10 +206,13 @@ export const INBOX_STOP_EXAMPLE = [
 export const INBOX_CONTRACT_EXAMPLE = [
   ":::question",
   "Which checkout drawer should ship?",
-  "Stakes: ships to all of checkout on Thursday; changing it later costs a week of QA.",
+  "Stakes: ships to all of checkout on Thursday; changing it later costs a week of testing.",
   "",
-  "- [ ] A · Total on top — ![Drawer A](drawer-a.png) closest to today",
-  "- [ ] B · Total pinned with Pay — ![Drawer B](drawer-b.png) the total never scrolls away",
+  "You asked for a checkout where people can always see what they pay, and both designs are now built. The drawer is the panel that slides up when someone presses Checkout. Today the total sits at its top and scrolls out of sight on a phone.",
+  "",
+  "- [ ] A · Total on top — ![Drawer A](drawer-a.png) today's layout with larger type; nothing to relearn, but the total still scrolls away",
+  "- [ ] B · Total pinned with Pay — ![Drawer B](drawer-b.png) the total stays next to the button; the list of items gets two rows shorter",
+  "- [ ] Keep today's drawer — ![Today](drawer-today.png) no risk on Thursday, and the total still scrolls away; A or B can ship later",
   "",
   "Recommended: B · Total pinned with Pay",
   "",
@@ -221,9 +229,11 @@ export const INBOX_TRADEOFFS_EXAMPLE = [
   ":::question",
   "Which checkout should ship?",
   "",
-  "- [ ] A · Classic — today's layout",
-  "    Pros: no retraining",
-  "    Cons: Pay sits below the fold on a phone",
+  "You asked for fewer abandoned carts, and the new checkout page is ready to go live next to the old one. Today the amount due and the Pay button are at the bottom of the page, so on a phone people must scroll to find them. Either choice can be switched back in a minute.",
+  "",
+  "- [ ] A · Classic — keep today's layout",
+  "    Pros: nothing changes for customers or support",
+  "    Cons: on a phone, Pay stays out of sight until people scroll",
   "    Prototype: http://localhost:5173/checkout?v=a",
   "- [ ] B · Total first — the amount and Pay at the top",
   "    Pros: the amount due and Pay are seen first",
@@ -365,8 +375,6 @@ export interface InboxMcpContext extends InboxSnoozeMcpContext, InboxRenameMcpCo
   bridgePolls?: (host: string, session: string) => boolean;
   sessionName?: (session: string) => string | null;
   sessionOff?: (session: string) => boolean;
-  /** How long a question its agent could settle waits to alert (inbox-alert-hold.ts lets it go). Absent or 0: it alerts at once. */
-  alertHoldMs?: number;
   /**
    * Whether the Board is on (config.json `inboxBoard`, read on every
    * request). Off: `card` is not in tools/list, and a call (from a session
@@ -1020,7 +1028,7 @@ export async function sendAgentMessage(
   input: AgentSendInput,
   guide?: InboxGuideRef,
   wakes = false,
-): Promise<{ structured: Record<string, unknown>; replayed: boolean; notFramed: string[]; questions: number; asked: { key: string; prompt: string }[]; attachments: number; superseded: number; actions: number; done: number; answered: number; imagesNotShown: ImageNotShown[]; mediaNotShown: MediaNotShown[]; linksNotFound: LinkNotFound[]; questionMediaNotShown: QuestionMediaNotShown[]; pagesNotShown: PageNotShown[]; attachedImagesNotInBody: string[]; questionOpenersWithText: QuestionOpenerWithText[]; noStakes: number; recommendedInLabel: number; questionsToCheck: InboxQuestionToCheck[]; choicesWithoutPictures: { keys: string[]; pictures: number }; withoutPictures: QuestionWithoutPictures[]; aboutLooks: string[]; pointsOut: QuestionPointsOut[]; unaskedFiles: string[]; naming: InboxSendResult["naming"] | null; priority: boolean | null; priorityText: string }> {
+): Promise<{ structured: Record<string, unknown>; replayed: boolean; notFramed: string[]; questions: number; asked: { key: string; prompt: string }[]; attachments: number; superseded: number; actions: number; done: number; answered: number; imagesNotShown: ImageNotShown[]; mediaNotShown: MediaNotShown[]; linksNotFound: LinkNotFound[]; questionMediaNotShown: QuestionMediaNotShown[]; pagesNotShown: PageNotShown[]; attachedImagesNotInBody: string[]; questionOpenersWithText: QuestionOpenerWithText[]; noStakes: number; recommendedInLabel: number; questionsToCheck: InboxQuestionToCheck[]; choicesWithoutPictures: { keys: string[]; pictures: number }; withoutPictures: QuestionWithoutPictures[]; pointsOut: QuestionPointsOut[]; unaskedFiles: string[]; naming: InboxSendResult["naming"] | null; priority: boolean | null; priorityText: string }> {
   const { store } = context;
   refuseIdShapedThread(input.thread, input.reply_to);
   refuseBadSubject(input.subject);
@@ -1140,7 +1148,6 @@ export async function sendAgentMessage(
       ...(look.mark ? { look: look.mark } : {}),
       ...(input.answered_in_reply ? { answered_in_reply: input.answered_in_reply } : {}),
       ...(wakes ? { wakes: true } : {}),
-      ...(context.alertHoldMs ? { alert_hold_ms: context.alertHoldMs } : {}),
     });
   } catch (error) {
     await captured?.discard();
@@ -1210,8 +1217,6 @@ export async function sendAgentMessage(
   const choicesWithoutPictures = questionsWithoutPictureChoices(message.body);
   // A question about a screen that shows none, or a pick with a gap in its row of pictures. One picture advice per question.
   const withoutPictures = questionsWithoutPictures(message.body, choicesWithoutPictures.keys);
-  // Questions about how something looks: the person's to pick, so never the "do it yourself" note.
-  const aboutLooks = questionsAboutLooks(message.body);
   // A question whose words point at pictures outside its block ("like these pictures"): the card is often shown alone.
   const pointsOut = questionsPointingOut(message.body, [...choicesWithoutPictures.keys, ...withoutPictures.map((q) => q.question)]);
   const notFramed = result.replayed ? [] : prototypes.liveSites.filter((site) => site.framed === false).map((site) => site.url);
@@ -1230,7 +1235,6 @@ export async function sendAgentMessage(
     questionsToCheck: toCheck,
     choicesWithoutPictures,
     withoutPictures,
-    aboutLooks,
     pointsOut,
     superseded: superseded.length,
     actions: actions.length,
@@ -1480,7 +1484,7 @@ export function agentThreadRow(store: InboxStore, row: InboxListRow, caller: str
     // Nor a guided review not answered: that floor is the person's list only, so an agent reads what it read before.
     section: inboxSectionOf({ ...row, unsent: null, guide_unanswered: false }),
     message_count: row.message_count,
-    // Its own question whose alert still waits (do-it.ts) is open to the agent that asked it.
+    // Its own question whose alert an older version could still hold is open to the agent that asked it.
     questions: { open: row.questions.open + store.heldOpen(row.thread_id), actions: Math.min(row.questions.open, row.questions.actions ?? 0), picked: row.questions.picked, prompt: row.questions.prompt },
     last_author: row.last_author,
     last_at: row.last_at,
@@ -1535,7 +1539,7 @@ export function createInboxMcpServer(context: InboxMcpContext): McpServer {
             .array(z.string())
             .optional()
             .describe(
-              `Files to show the person beside your message, e.g. ["docs/plan.md", "proto/admin.html", "src/retry.mjs"]: absolute (anywhere you can read) or relative to project_path. ${INBOX_ATTACHMENTS_PICTURES_LINE} Any regular file, any size. Markdown, plain text, config and data files, Mermaid and Graphviz sources and HTML (its frames load from its folder; its images from anywhere on this computer, or the web) open in Plannotator's viewers; images (PNG, JPEG, GIF, WebP, SVG, AVIF, BMP, ICO) show below the message; videos (MP4, MOV, WebM) play beside it, and the person comments at moments (each comment comes back with its time and the paused frame's path); source code, scripts and other text open as code with line comments; PDFs and anything else are offered as a download. Folders and .env files are refused. The Inbox keeps the version you sent and shows the file as it is now, saying when it changed. The person's annotations, including comments on images and code lines, come back in their reply. Each attachment's kind in the result is markdown, text, html, mermaid, graphviz, code, image, video, pdf or file; treat any other as file. A markdown link to an attached file in the body, e.g. [the mock](proto/admin.html), opens it beside the thread; ${INBOX_ATTACHMENTS_PROTOTYPE_CLAUSE}`,
+              `Files to show the person beside your message, e.g. ["docs/plan.md", "proto/admin.html", "src/retry.mjs"]: absolute (anywhere you can read) or relative to project_path. ${INBOX_ATTACHMENTS_PICTURES_LINE} Any regular file, any size. Markdown, plain text, config and data files, Mermaid and Graphviz sources and HTML (its frames load from its folder; its images from anywhere on this computer, or the web) open in Plannotator's viewers; images (PNG, JPEG, GIF, WebP, SVG, AVIF, BMP, ICO) show below the message; videos (MP4, MOV, WebM) play beside it, and the person comments at moments (each comment comes back with its time and the paused frame's path); source code, scripts and other text open as code with line comments; PDFs and anything else are offered as a download. Folders and .env files are refused. The Inbox keeps the version you sent and shows the file as it is now, saying when it changed. When the person may have a file open, change it in small edits, one part at a time, instead of writing the whole file again. They see each change land where it is. The person's annotations, including comments on images and code lines, come back in their reply. Each attachment's kind in the result is markdown, text, html, mermaid, graphviz, code, image, video, pdf or file; treat any other as file. A markdown link to an attached file in the body, e.g. [the mock](proto/admin.html), opens it beside the thread; ${INBOX_ATTACHMENTS_PROTOTYPE_CLAUSE}`,
             ),
           // One file the person approves (inbox-attachment-approval.ts): added to attachments when missing.
           approval: z.string().optional().describe(INBOX_APPROVAL_FIELD_DESCRIPTION),
@@ -1658,11 +1662,6 @@ export function createInboxMcpServer(context: InboxMcpContext): McpServer {
         // The picture-choices advice, on every send it holds for: it fires only when the choices are shown by pictures outside the question.
         const pictureChoices = choicesWithoutPicturesText(String(sent.structured.message_id), sent.choicesWithoutPictures);
         const toPicture = sent.replayed ? [] : sent.withoutPictures;
-        // A question about how something looks is the person's to pick, even with a recommendation: never "do it yourself".
-        const doIt = inboxDoItText(
-          String(sent.structured.message_id),
-          store.questionsOf(String(sent.structured.message_id)).filter((question) => !sent.aboutLooks.includes(question.key) && !toPicture.some((item) => item.question === question.key)),
-        );
         // The hints after the sent line, in this order, each "" when it has nothing to say.
         // The ones that start with a space join the sent line; the question-opener warnings
         // follow them, each a line of its own (so no hint is glued onto a warning).
@@ -1684,8 +1683,6 @@ export function createInboxMcpServer(context: InboxMcpContext): McpServer {
           questionsWithoutPicturesText(String(sent.structured.message_id), toPicture),
           questionsPointingOutText(String(sent.structured.message_id), sent.replayed ? [] : sent.pointsOut),
           prototypesNotFramedText(sent.notFramed),
-          // Near the top, as some agents read only the start of a result (do-it.ts). Not on a replay.
-          sent.replayed || !doIt ? "" : `\n${doIt}`,
           questionOpenersWithTextText(sent.questionOpenersWithText),
           inboxSupersedeSkipsText(sent.structured.skipped as InboxSupersedeSkip[] | undefined),
           answeredMarksText(sent.structured.answered_in_reply_marks as { question: string; reply: string; quote: string }[] | undefined),
@@ -1791,12 +1788,20 @@ export function createInboxMcpServer(context: InboxMcpContext): McpServer {
           ...(asked.expand ? { expand: asked.expand.map((id) => ownMessageId(store, id)) } : {}),
         };
         // A thread only a linked machine holds: read there, the same read (inbox-mcp-far-read.ts).
-        const wholeTo = (ids: readonly string[], answer: ToolResult): ToolResult => {
+        /** The session that reads for itself: not its subagent, nor the assistant's run. */
+        const readerThere = () => {
           const session = input.agent_session?.trim();
-          if (session && ids.length > 0 && !subagentCaller(context, ctx, input.agent_session) && !context.quietReaders?.().has(session)) context.readWhole?.((ctx as { mcpReq?: { _meta?: unknown } } | undefined)?.mcpReq?._meta, session, ids, answer);
+          return session && !subagentCaller(context, ctx, input.agent_session) && !context.quietReaders?.().has(session) ? session : null;
+        };
+        const wholeTo = (ids: readonly string[], answer: ToolResult): ToolResult => {
+          const session = ids.length > 0 ? readerThere() : null;
+          if (session) context.readWhole?.((ctx as { mcpReq?: { _meta?: unknown } } | undefined)?.mcpReq?._meta, session, ids, answer);
           return answer;
         };
-        const far = await farThreadRead(context, input, wholeTo);
+        const far = await farThreadRead(context, input, wholeTo, (machine, ids) => {
+          const session = readerThere();
+          if (session) context.noteReadOnMachine?.(session, machine, ids);
+        });
         if (far) return far;
         const threadId = threadOf(store, input);
         if (threadId) {

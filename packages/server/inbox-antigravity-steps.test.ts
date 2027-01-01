@@ -42,7 +42,7 @@ function world() {
     quiet: () => false,
     now: () => w.clock,
   });
-  const agy = createAntigravitySteps({ dir, now: () => w.clock, live: () => w.live, running: () => w.running, moved: () => outside.sync(), take: (c, events) => outside.take(c, events), ended: () => {} });
+  const agy = createAntigravitySteps({ dir, now: () => w.clock, live: () => w.live, running: () => w.running, moved: () => outside.sync(), take: (c, events) => outside.take(c, events) });
   const look = () => {
     agy.want(outside.wantedSessions());
     outside.watchChanged();
@@ -118,21 +118,9 @@ test("a conversation that is no longer live has no turn, and files an Inbox befo
   dirs.push(root);
   mkdirSync(join(root, "steps"));
   writeFileSync(join(root, "steps", CONV), "");
-  const agy = createAntigravitySteps({ dir: join(root, "steps"), now: () => 1, live: () => false, running: () => false, moved: () => {}, take: () => {}, ended: () => {} });
+  const agy = createAntigravitySteps({ dir: join(root, "steps"), now: () => 1, live: () => false, running: () => false, moved: () => {}, take: () => {} });
   expect(existsSync(join(root, "steps", CONV))).toBe(false);
   agy.want([CONV]);
   agy.take({ event: "PreInvocation", conversation: CONV });
   expect(agy.state(CONV)).toBeNull();
-});
-
-test("a conversation wanted only since its turn's last call says its end once nothing of it runs", () => {
-  const root = mkdtempSync(join(tmpdir(), "agy-steps-"));
-  dirs.push(root);
-  const ended: string[] = [];
-  const agy = createAntigravitySteps({ dir: join(root, "steps"), now: () => 1, live: () => true, running: () => false, moved: () => {}, take: () => {}, ended: (conversation) => ended.push(conversation) });
-  agy.want([CONV]);
-  agy.take({ event: "Stop", conversation: CONV, idle: false });
-  expect(ended).toEqual([]);
-  agy.take({ event: "Stop", conversation: CONV, idle: true });
-  expect(ended).toEqual([CONV]);
 });

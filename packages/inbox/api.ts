@@ -5,6 +5,9 @@
  * writing into a store it did not read.
  */
 
+import type { StartToSend } from './thread/newAgents';
+import type { TaggableModel } from './data/taggable';
+export type { TaggableModel, TaggableSession } from './data/taggable';
 import type { InboxAskFailure } from './ask/askFailure';
 import type { InboxCoordinator } from '../shared/inbox/coordinator-types';
 import type { StartThreadInput } from './compose/startThreadInput';
@@ -512,32 +515,6 @@ export interface LiveSessionsModel {
    * now). Absent from an older Inbox.
    */
   recipients?: Record<string, RecipientConnection | null>;
-}
-
-/** One session the person may tag with `@` (packages/server/inbox-tags.ts). */
-export interface TaggableSession {
-  session: string;
-  host: string | null;
-  /** `live`: its connection polls and wakes it; `mcp`: it reads the Inbox only. */
-  kind: 'live' | 'mcp';
-  name: string | null;
-  /** A live session's label (issue #2450). Absent when it has none and from an older Inbox. */
-  label?: string;
-  project: { id: string | null; name: string; root: string | null } | null;
-  started_at: string | null;
-  last_at: string;
-  busy: boolean | null;
-  idle_since: string | null;
-  /** False: a live session on an older Plannotator; update it to tag it. */
-  taggable: boolean;
-  owner: boolean;
-  wrote_thread: boolean;
-}
-
-export interface TaggableModel {
-  serverSession: string;
-  owner: { host: string | null; session: string } | null;
-  sessions: TaggableSession[];
 }
 
 /** A paired phone as the window lists it (adr/implementation/inbox-mobile.md, 7.36). */
@@ -1178,7 +1155,7 @@ export const inboxApi = {
     return get<InboxActivityModel>(inboxUrl('/activity', query.toString()));
   },
   /** Decision mode (on unless Settings › Capabilities turns it off): the decisions waiting on the person, in queue order; with `threads`, only theirs and every thread's count (`counts`; an older Inbox answers all). 404 while it is off. `fresh`: each linked computer's as they are now, not as it last gave them. */
-  decisions: (workers: string[] = [], threads?: readonly string[], fresh = false) => get<InboxDecisionsModel>(inboxUrl('/decisions', 'machines=1' + (fresh ? '&fresh=1' : '') + workers.map((id) => '&worker=' + encodeURIComponent(id)).join('') + (threads ? '&counts=1' + threads.map((id) => '&thread=' + encodeURIComponent(id)).join('') : ''))).then(rememberDecisionMachines).then((read) => ({ ...read, decisions: readableDecisions(read.decisions) })),
+  decisions: (workers: string[] = [], threads?: readonly string[], fresh = false, signal?: AbortSignal) => get<InboxDecisionsModel>(inboxUrl('/decisions', 'machines=1' + (fresh ? '&fresh=1' : '') + workers.map((id) => '&worker=' + encodeURIComponent(id)).join('') + (threads ? '&counts=1' + threads.map((id) => '&thread=' + encodeURIComponent(id)).join('') : '')), signal).then(rememberDecisionMachines).then((read) => ({ ...read, decisions: readableDecisions(read.decisions) })),
   /** Tidy: who it would ask in the list's (or the Board's) scope, or about picked `threads`, and the last run; `machine`: a linked machine's. */
   tidy: (project: string | null, surface: 'list' | 'board', machine?: string | null, threads?: readonly string[]) =>
     get<InboxTidyPlan>(inboxUrl('/tidy', new URLSearchParams({ ...(surface === 'board' ? { surface } : {}), ...(project ? { project } : {}), ...(threads ? { threads: threads.join(',') } : {}) }).toString(), machine)),
@@ -1351,6 +1328,8 @@ export const inboxApi = {
       uploads?: string[];
       /** The sessions the person tagged with `@` (approval "inbox-tag-agents"): each one gets this reply too. */
       tags?: { host?: string | null; session: string; label?: string; mode?: TagMode }[]; recipient_tag?: InboxRecipientTag;
+      /** The new agents its words name (thread/newAgents.ts): started once the reply is written, or nothing is sent. `swarm`: the thread becomes a swarm with them. */
+      starts?: StartToSend[]; swarm?: true;
       /**
        * This reply carries the reply box's words: their draft goes (approval "inbox-reply-drafts"),
        * named by the `updated_at` they were saved as ('' when not known), or holding exactly these
@@ -1486,7 +1465,7 @@ export const inboxApi = {
   // Step 2: attachments (by id only), annotations, deleting.
   attachments: (threadId: string) => get<AttachmentsModel>(threadUrl(threadId, `/attachments`)).then(readableFiles),
   view: (attachmentId: string, version: 'current' | 'sent', signal?: AbortSignal) =>
-    get<AttachmentView>(attachmentUrl(attachmentId, `/view${version === 'sent' ? '?version=sent' : ''}`), signal),
+    (signal ? (path: string) => getWithin<AttachmentView>(path, 30_000, signal) : get<AttachmentView>)(attachmentUrl(attachmentId, `/view${version === 'sent' ? '?version=sent' : ''}`)),
   /** A page an attached HTML page links to (not attached itself), by a path relative to that page's folder: read-only. */
   linkedPage: (attachmentId: string, path: string) =>
     get<LinkedPageView>(attachmentUrl(attachmentId, `/linked-page?path=${encodeURIComponent(path)}`)),
@@ -1813,7 +1792,7 @@ export const inboxApi = {
   snooze: (threadId: string, until: string | null, undo?: { at?: string }) =>
     bringsBackIf(until === null, threadId, post<{ snoozed: { until: string; at: string } | null }>(threadUrl(threadId, '/snooze'), { until, ...(until === null ? (undo ? { undo: true } : {}) : undo) })),
   discardReplyDraft: (threadId: string, body: { base?: string | null; base_body?: string; not_landed?: string } = {}) => post<{ ok: true; deleted: boolean }>(threadUrl(threadId, '/draft/delete'), body, WITHIN),
-  saveDraft: (id: string, input: { body: string; to: InboxDraft['to']; project: InboxDraft['project']; files: DraftFileInput[]; base: string | null; thread_name?: string; card?: InboxDraft['card']; pulls?: InboxDraft['pulls']; board_request?: true; ship_it?: true; coordinator?: true; coordinator_welcome?: InboxDraft['coordinator_welcome']; start?: InboxDraft['start']; start_in?: InboxStartIn; start_place?: InboxDraft['start_place'] }) =>
+  saveDraft: (id: string, input: { body: string; to: InboxDraft['to']; project: InboxDraft['project']; files: DraftFileInput[]; base: string | null; thread_name?: string; card?: InboxDraft['card']; pulls?: InboxDraft['pulls']; board_request?: true; ship_it?: true; coordinator?: true; coordinator_welcome?: InboxDraft['coordinator_welcome']; start?: InboxDraft['start']; start_in?: InboxStartIn; start_place?: InboxDraft['start_place']; mentions?: readonly InboxReplyMention[]; send?: InboxDraft['send'] }) =>
     post<{ draft: DraftView }>(inboxUrl(`/drafts/${encodeURIComponent(id)}`), { ...input }),
   deleteDraft: (id: string) => post<{ ok: true; deleted: boolean }>(inboxUrl(`/drafts/${encodeURIComponent(id)}/delete`), {}),
   /** `timeoutMs`: given up after it (InboxReadTimeout), for a read a Send waits on. */

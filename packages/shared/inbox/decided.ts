@@ -1,6 +1,6 @@
 /**
  * What agents settled without asking: the `Decided:` lines of their messages (the words that ask for them:
- * `INBOX_PROACTIVE_RULE` in connection.ts and `INBOX_DO_IT_TEXT` in do-it.ts). Read from the messages the Inbox keeps
+ * `INBOX_PROACTIVE_RULE` in connection.ts). Read from the messages the Inbox keeps
  * already; nothing is written. A question an agent took back is no sign of one: most were answered in the chat, out of
  * date or on hold (the owner's own Inbox, 2026-12-15).
  */

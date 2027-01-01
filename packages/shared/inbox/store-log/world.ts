@@ -15,6 +15,7 @@ import { InboxError } from "../schema";
 import { InboxStore } from "../store";
 import type { InboxLogFactory } from "./log";
 import type { InboxThreadCacheLimits } from "./thread-cache";
+import { holdAsAnOlderVersionDid } from "../../../../tests/helpers/held-message";
 
 type Agent = Extract<InboxAuthor, { kind: "agent" }> & { session: string };
 
@@ -71,6 +72,17 @@ export interface InboxWorldOptions {
   threadCache?: InboxThreadCacheLimits;
 }
 
+/** Questions an older version was still holding the alert of when it stopped, as it stored them. */
+function leftHeld(dataDir: string, now: () => Date): string[] {
+  const older = InboxStore.open(dataDir, { now });
+  const project = older.ensureProject({ name: "web", root: "/work/web" });
+  return AGENTS.slice(0, 3).map((author, i) => {
+    const { message } = older.sendMessage({ project_id: project.id, author, body: `:::question\nKeep draft ${i}?\n\n- [ ] Yes\n- [ ] No\n\nRecommended: Yes\n:::` });
+    holdAsAnOlderVersionDid(dataDir, message.id, new Date(now().getTime() + 60_000).toISOString());
+    return message.id;
+  });
+}
+
 export function writeInboxWorld(options: InboxWorldOptions): InboxWorld {
   const random = seeded(options.seed);
   // The steps for the reads that cover every thread draw from their own generator, so the walk above them stays as it was.
@@ -80,6 +92,8 @@ export function writeInboxWorld(options: InboxWorldOptions): InboxWorld {
   const chance = (p: number) => random() < p;
   let clock = Date.parse("2026-10-01T09:00:00.000Z");
   const now = () => new Date(clock);
+  // Alerts an older version could hold: the walk lets them go.
+  const held = leftHeld(options.dataDir, now);
   const store = InboxStore.open(options.dataDir, { now, log: options.log, threadCache: options.threadCache });
   options.onOpen?.(store);
   const projects = ["web", "api", "billing"].map((name) => store.ensureProject({ name, root: `/work/${name}` }));
@@ -269,7 +283,6 @@ export function writeInboxWorld(options: InboxWorldOptions): InboxWorld {
     [2, () => store.saveReplyDraft(pick(roots), { body: words(5), base: null })],
     [1, () => store.renameProject(pick(projects).id, chance(0.7) ? `${pick(WORDS)} app` : null)],
   ];
-  const held: string[] = [];
   const moreOps: (() => void)[] = [
     () => {
       // A permission prompt: its command line rides Decide's queue.
@@ -288,19 +301,18 @@ export function writeInboxWorld(options: InboxWorldOptions): InboxWorld {
       agentMessages.push(sent.message.id);
     },
     () => {
-      // A question its agent could settle: the alert waits a moment (held), later let go.
+      // A question with a recommendation, the kind an older version could hold.
       const sent = store.sendMessage({
         project_id: morePick(projects).id,
         reply_to: morePick(roots),
         author: morePick(AGENTS),
         body: `${morePick(WORDS)}\n\n:::question\nKeep the ${morePick(WORDS)} draft?\n\n- [ ] Yes\n- [ ] No\n\nRecommended: Yes\n:::`,
-        alert_hold_ms: 60_000,
       });
       agentMessages.push(sent.message.id);
-      if (sent.message.alert_held_until) held.push(sent.message.id);
     },
     () => {
-      const id = held.shift();
+      // The last one stays held: reads of a held message are checked over the finished world.
+      const id = held.length > 1 ? held.shift() : undefined;
       if (id) store.releaseAlert(id);
     },
     () => {

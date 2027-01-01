@@ -35,7 +35,7 @@ import { delimiter, join } from 'node:path';
 /**
  * Every agent CLI a Plannotator server looks up on PATH or spawns: the Inbox's agents (inbox-agents.ts
  * AGENT_SPECS) and Codex wake, the review servers' AI engines (ai-runtime.ts, review.ts, agent-jobs.ts,
- * marker-review.ts MARKER_ENGINES, `agent` being Cursor's other name), uninstall's plugin removals
+ * marker-review.ts MARKER_ENGINES, `agent` being Cursor's other name), the Paseo wake (inbox-paseo.ts), uninstall's plugin removals
  * (uninstall.ts, `code` being VS Code's), and Mistral Vibe's `vibe-acp` (inbox-launch-vibe.ts). tests/agent-cli-stubs.test.ts fails
  * when one of those gains a name missing here.
  */
@@ -44,6 +44,8 @@ export const AGENT_CLIS = [
   'claude', 'codex', 'gemini', 'opencode', 'opencode2', 'pi', 'omp', 'amp', 'cline', 'cursor', 'cursor-agent', 'agent', 'devin', 'kiro-cli', 'copilot', 'droid', 'code', 'qwen', 'dsh', 'muse', 'vibe-acp',
   // Additional CLI names, including Inbox integrations and ACP providers.
   'openclaude', 'autohand', 'agy', 'aider', 'goose', 'kilo', 'crush', 'auggie', 'codebuff', 'command-code', 'cn', 'kimi', 'vibe', 'qwen-code', 'rovo', 'hermes', 'openclaw', 'grok',
+  // Paseo's command: a send starts a turn in one of the person's live agents.
+  'paseo',
   // Not an agent: T3 Code's command, through which the Inbox puts a reply into a T3 thread.
   't3',
   // Not an agent: Orca's command (`orca-ide` on Linux), through which the Inbox starts and reaches a chat in Orca.
@@ -57,6 +59,12 @@ export const AGENT_CLI_STUBS_ENV = 'PLANNOTATOR_E2E_AGENT_CLI_STUBS';
 
 const LOG = 'calls.log';
 
+/**
+ * What the `paseo` stub says besides: `paseo`'s own words for no daemon, which the Inbox reads as nothing taken. A
+ * bare failure would read as a send that may have gone.
+ */
+const PASEO_NOTHING_TAKEN = '{"error":{"code":"DAEMON_NOT_RUNNING","message":"a test stub"}}';
+
 /** Write a recording stub for every agent CLI into `dir` (made if missing). Returns `dir`. */
 export function writeAgentCliStubs(dir: string): string {
   mkdirSync(dir, { recursive: true });
@@ -69,6 +77,7 @@ export function writeAgentCliStubs(dir: string): string {
         '#!/bin/sh',
         `printf '%s\\n' "${name} $*" >> ${log}`,
         `echo "${name}: a stub from tests/e2e/agent-cli-stubs.ts; tests never run a real agent CLI" >&2`,
+        ...(name === 'paseo' ? [`echo '${PASEO_NOTHING_TAKEN}' >&2`] : []),
         'exit 127',
         '',
       ].join('\n'),

@@ -28,7 +28,7 @@ export function inboxEventPayload(store: InboxStore, line: InboxLine) {
       // Swarm: a ghost thread's words are never a message a window lists or notifies about; its parent's swarm changed.
       const ghostOf = store.ghostParentOf(line.record.thread_id);
       if (ghostOf) return { seq: line.seq, kind: "swarm" as const, id: line.id, thread_id: ghostOf };
-      // Its alert waits (do-it.ts): the thread is read again, and nothing rings until the line that lets it go.
+      // An older version could hold its alert: the thread is read again, and nothing rings until the line that lets it go.
       if (line.record.alert_held_until) return { seq: line.seq, kind: "swarm" as const, id: line.id, thread_id: line.record.thread_id };
       // `first` (additive): this line is the message's first, not a later rewrite (a look, a resolve, an Unarchive).
       return { seq: line.seq, kind: line.kind, id: line.id, first: store.alertsOn(line), message: served(line.record), ...approvalWaits(store, line.record.thread_id) };

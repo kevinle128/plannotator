@@ -196,7 +196,6 @@
     "./inbox/thread-pane": "./inbox/thread-pane.ts",
     "./inbox/store": "./inbox/store.ts",
     "./inbox/permission-reader": "./inbox/permission-reader.ts",
-    "./inbox/do-it": "./inbox/do-it.ts",
     "./inbox/dont-ask": "./inbox/dont-ask.ts",
     "./inbox/habit": "./inbox/habit.ts",
     "./inbox/thread-agents": "./inbox/thread-agents.ts",
@@ -279,6 +278,7 @@
     "./inbox/session-off-file": "./inbox/session-off-file.ts",
     "./inbox/pi-session-claim": "./inbox/pi-session-claim.ts",
     "./inbox/opencode-launch": "./inbox/opencode-launch.ts",
+    "./inbox/done-marks": "./inbox/done-marks.ts",
     "./inbox/priority": "./inbox/priority.ts",
     "./inbox/qwen-sessions": "./inbox/qwen-sessions.ts",
     "./inbox/devices": "./inbox/devices.ts",
@@ -333,6 +333,7 @@
     "./inbox/door-base-shim": "./inbox/door-base-shim.ts",
     "./inbox/tailnet-refusal": "./inbox/tailnet-refusal.ts",
     "./inbox/agent-link": "./inbox/agent-link.ts",
+    "./inbox/edit-reader": "./inbox/edit-reader.ts",
     "./review-live": "./review-live.ts",
     "./review-agent-gone": "./review-agent-gone.ts",
     "./review-agent-gone-words": "./review-agent-gone-words.ts"

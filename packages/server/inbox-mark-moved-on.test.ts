@@ -11,6 +11,7 @@ import type { InboxAuthor } from "@plannotator/core/inbox-types";
 import { archiveProject, markProjectRead } from "@plannotator/shared/inbox/project-batch";
 import { InboxStore } from "@plannotator/shared/inbox/store";
 import { batchMovedOn, markMovedOn } from "./inbox-held-marks";
+import { holdAsAnOlderVersionDid } from "../../tests/helpers/held-message";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -28,7 +29,7 @@ function world() {
   const start = (subject: string) => store.sendMessage({ project_id: project, author: agent("ses_a"), subject, body: "Started." }).message.id;
   const add = (thread: string, body: string, more: object = {}, author = agent("ses_a")) => store.sendMessage({ project_id: project, author, body, reply_to: thread, ...more } as Parameters<InboxStore["sendMessage"]>[0]).message;
   const rowAt = (thread: string) => store.listRow(thread)!.last_at;
-  return { store, project, start, add, rowAt };
+  return { dir, store, project, start, add, rowAt };
 }
 
 test("every kind of message an agent or the Inbox writes: the row's time is never behind the one compared with", async () => {
@@ -38,7 +39,6 @@ test("every kind of message an agent or the Inbox writes: the row's time is neve
     words: (t) => add(t, "Done."),
     question: (t) => add(t, ASK),
     steps: (t) => add(t, STEPS),
-    "an alert held back": (t) => add(t, ASK, { alert_hold_ms: 60_000 }),
     notice: (t) => add(t, "PR 7 merged.", { super_event: { super_id: "sch_01", source: "github", key: "gh:acme/api#7", grouping: "per_item" } }),
     "a routine's report": (t) => add(t, "Nightly check: all green.", {}, agent("ses_routine")),
     "a worker in a coordinator's thread": (t) => add(t, "Part 2 is ready.", {}, agent("ses_worker")),
@@ -60,6 +60,16 @@ test("every kind of message an agent or the Inbox writes: the row's time is neve
     add(thread, ASK);
     expect([kind, markMovedOn(store, thread, before)]).toEqual([kind, true]);
   }
+});
+
+test("a message whose alert an older version still held: the row's time is never behind it", async () => {
+  const { dir, start, add } = world();
+  const thread = start("held");
+  await Bun.sleep(3);
+  holdAsAnOlderVersionDid(dir, add(thread, ASK).id);
+  const again = InboxStore.open(dir);
+  expect(again.heldAlerts()).toHaveLength(1);
+  expect(markMovedOn(again, thread, again.listRow(thread)!.last_at)).toBe(false);
 });
 
 for (const [press, run] of [["Archive all", archiveProject], ["Mark all as read", markProjectRead]] as const) {

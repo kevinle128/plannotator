@@ -343,6 +343,8 @@ export const DOOR_WRITES: Readonly<Record<string, DoorWriteKind>> = {
   "POST threads/:id/pin": "set",
   "POST pins": "set",
   "POST threads/:id/priority": "set",
+  // Done, Not done and their Undo, each named by its press.
+  "POST threads/:id/done": "set",
   // An agent's face or given name lives on the agent's own machine (approval "inbox-linked-marks"), keyed by its id.
   "POST agent-faces": "set",
   // A thread's tag lives on the thread's own machine, named by the tag's name, and a tag's rename, delete and
@@ -874,7 +876,7 @@ export class InboxOutbox {
     const key = typeof body.idempotency_key === "string" ? body.idempotency_key.trim() : "";
     if (!key) throw new InboxError("validation_error", "idempotency_key: required on a write to another machine.", { field: "idempotency_key" });
     if (JSON.stringify(body).length > OUTBOX_MAX_BODY_BYTES) {
-      throw new InboxError("validation_error", `body: at most ${OUTBOX_MAX_BODY_BYTES} bytes are held for another machine; send files while it is online.`, { field: "body" });
+      throw new InboxError("validation_error", `Too long to send to another computer: at most ${OUTBOX_MAX_BODY_BYTES / 1024} KB. Attach the text as a file instead.`, { field: "body" });
     }
     const existing = this.entries.get(key);
     if (existing) {

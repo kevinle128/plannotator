@@ -312,6 +312,8 @@ export interface InboxRelayContext {
   heartbeat?: Partial<typeof RELAY_HEARTBEAT>;
   /** The list's rows as the window places them (launched sessions decorated): the push's badge and `time_sensitive`. Default: the store's rows. */
   rows?: () => readonly InboxListRow[];
+  /** The thread is in the Done list now: a message that asks nothing there pushes nothing. */
+  inDone?: (threadId: string) => boolean;
   /** The clock `not_after` is read against (tests). */
   now?: () => number;
   /**
@@ -927,7 +929,7 @@ export function createInboxRelay(context: InboxRelayContext) {
     // The phones that take pushes, first: with none, nothing more is read.
     const phones = devices.list().filter((device) => device.carriage && device.platform !== AGENT_PLATFORM && devices.secret(device.id) !== null);
     if (phones.length === 0) return null;
-    const summary = inboxPushSummary(store, messageId, context.rows ?? (() => store.listRows()), (kind) => phones.some((device) => takes(device.id, kind)));
+    const summary = inboxPushSummary(store, messageId, context.rows ?? (() => store.listRows()), (kind) => phones.some((device) => takes(device.id, kind)), context.inDone);
     return summary ? { phones, summary } : null;
   };
   const pushFor = async (messageId: string): Promise<void> => {
@@ -1114,7 +1116,7 @@ export function createInboxRelay(context: InboxRelayContext) {
         for (const id of sent.keys()) void pump(id);
         if (context.agents && mailbox) for (const id of context.agents.signalsFor(line)) void signal(id);
         // A message's first line, by seq (a later line for it can share its millisecond). Its questions are written in the same turn, so they are read after it (as is a permission prompt's end of a snooze).
-        // A held alert (do-it.ts) pushes by the line that lets it go.
+        // An alert an older version held pushes by the line that lets it go.
         if (line.kind !== "message" || !isAgentAuthor(line.record.author) || !store.alertsOn(line)) return;
         const id = line.record.id;
         queueMicrotask(() => void pushFor(id));

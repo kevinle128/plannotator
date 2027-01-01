@@ -38,6 +38,9 @@
  * conversation names itself on every tool call
  * (`_meta["antigravity.google/conversation_id"]`), sent as
  * `agent_host: "antigravity"` (packages/server/inbox-antigravity-wake.ts).
+ * A Claude Code or Codex agent in Paseo is its Paseo agent
+ * (`PASEO_AGENT_ID`), sent as `agent_host: "paseo"`, so the Inbox can put the
+ * reply into its session with `paseo send` (packages/server/inbox-paseo.ts).
  * Otherwise it is one
  * `ses_` id per shim process, and an MCP client that wants its threads across
  * restarts passes `agent_session` itself.
@@ -65,6 +68,10 @@ import {
   INBOX_MUSE_HOST,
   INBOX_MUSE_NAME,
   INBOX_MUSE_SESSION_ENV,
+  INBOX_CODEX_MCP_CLIENT,
+  INBOX_PASEO_AGENT_ENV,
+  INBOX_PASEO_HOST,
+  isPaseoAgentId,
   INBOX_MUSE_LAUNCH_SESSION_ENV,
   INBOX_GROK_HOST,
   INBOX_GROK_NAME,
@@ -132,6 +139,33 @@ export interface InboxHostSession {
 }
 
 /**
+ * The Paseo agent this environment may act for: a whole `PASEO_AGENT_ID` with no
+ * `PLANNOTATOR_SESSION_TAG`, T3 Code thread or Pi session beside it (each of
+ * those keeps its own route), else null.
+ */
+export function inboxPaseoAgentFromEnv(env: Record<string, string | undefined>): string | null {
+  const id = env[INBOX_PASEO_AGENT_ENV];
+  if (!isPaseoAgentId(id) || env.PLANNOTATOR_SESSION_TAG || isT3ThreadId(env[INBOX_T3_THREAD_ENV]) || env.PI_SESSION_ID) return null;
+  return id;
+}
+
+/**
+ * `namedHostSessionFromEnv`, and in Paseo the Paseo agent for a Claude Code
+ * shell (which names no session) or a Codex one (which names a thread Paseo
+ * runs, so `codex queue` is not the way in). The name stays the agent's own.
+ * Both at once, or another agent's session or marker, is as outside Paseo.
+ */
+export function inboxHostSessionFromEnv(env: Record<string, string | undefined>): InboxHostSession | null {
+  const named = namedHostSessionFromEnv(env);
+  const paseo = inboxPaseoAgentFromEnv(env);
+  const codex = named?.host === INBOX_CODEX_HOST;
+  if (!paseo || (named && !codex) || codex === !!env.CLAUDECODE) return named;
+  const others = [...INBOX_NON_DSH_MARKERS.filter((key) => !key.startsWith("CLAUDE")), "DSH_SHELL", "VIBE_SESSION", "VIBE_CLI"];
+  if (others.some((key) => !!env[key])) return named;
+  return { host: INBOX_PASEO_HOST, session: paseo, name: codex ? INBOX_CODEX_NAME : INBOX_SESSION_HOST_NAMES["claude-code"]! };
+}
+
+/**
  * The agent session this process belongs to, from the environment it
  * inherited, or null. `PLANNOTATOR_SESSION_TAG` (`<host>:<session id>`, set by
  * the Claude Code mod in every process its session starts) comes first; then
@@ -157,7 +191,7 @@ export interface InboxHostSession {
  * the thread wins over it. Claude's Bash commands carry
  * `CLAUDE_CODE_CHILD_SESSION`, and there the tag still comes first.
  */
-export function inboxHostSessionFromEnv(env: Record<string, string | undefined>): InboxHostSession | null {
+function namedHostSessionFromEnv(env: Record<string, string | undefined>): InboxHostSession | null {
   const tag = env.PLANNOTATOR_SESSION_TAG;
   const t3Own = env.CLAUDE_CODE_ENTRYPOINT === "t3-code" && isT3ThreadId(env[INBOX_T3_THREAD_ENV]) && !env.CLAUDE_CODE_CHILD_SESSION;
   if (typeof tag === "string" && !(t3Own && !tag.startsWith(`${INBOX_T3_HOST}:`))) {
@@ -169,7 +203,8 @@ export function inboxHostSessionFromEnv(env: Record<string, string | undefined>)
       (host === INBOX_T3_HOST ? isT3ThreadId(session) : isInboxSessionId(session)) &&
       (host !== INBOX_CODEX_HOST || isCodexThreadId(session)) &&
       (host !== INBOX_QWEN_HOST || isQwenSessionId(session)) &&
-      (host !== INBOX_ANTIGRAVITY_HOST || isAntigravityConversationId(session))
+      (host !== INBOX_ANTIGRAVITY_HOST || isAntigravityConversationId(session)) &&
+      (host !== INBOX_PASEO_HOST || isPaseoAgentId(session))
     ) {
       return { host, session, name: INBOX_SESSION_HOST_NAMES[host]! };
     }
@@ -477,6 +512,19 @@ export function inboxClaudeCallSession(hostSession: InboxHostSession | null, cla
   return claude;
 }
 
+/**
+ * The host session a call is filed as when the shim runs for a Paseo agent
+ * (`inboxPaseoAgentFromEnv`): a Claude Code or Codex call is that agent's, over
+ * the client's own session or thread, as a T3 Code thread's is. Codex gives its
+ * MCP servers no marker of its own, so the call itself says it is Codex.
+ */
+export function inboxPaseoCallSession(callHost: InboxHostSession | null, paseo: string | null | undefined, clientName: string | null, meta: unknown): InboxHostSession | null {
+  if (!paseo) return callHost;
+  const name =
+    clientName === INBOX_CODEX_MCP_CLIENT || codexThreadOfCall(meta) !== null ? INBOX_CODEX_NAME : clientName === INBOX_CLAUDE_MCP_CLIENT ? INBOX_SESSION_HOST_NAMES["claude-code"]! : null;
+  return name ? { host: INBOX_PASEO_HOST, session: paseo, name } : callHost;
+}
+
 /** The MCP clients known to be chat apps, by their `initialize` clientInfo name: the Claude app ("claude-ai"). */
 export const INBOX_CHAT_APP_CLIENTS: ReadonlySet<string> = new Set(["claude-ai"]);
 
@@ -506,6 +554,8 @@ export interface InboxMcpShimOptions {
   piParent?: () => InboxHostSession | null;
   /** The host session's own project folder (`inboxSessionProjectFromEnv`): a call filed as that session files there, not in `cwd`. */
   sessionProject?: InboxSessionProject | null;
+  /** The Paseo agent the shim runs for (`inboxPaseoAgentFromEnv`): its Claude Code and Codex calls are that agent's. */
+  paseo?: string | null;
   /**
    * The shim runs in an agent Plannotator's Ask AI started (`isAskAiChild`):
    * it answers on its own with no tools (`toolessReply`), and never starts
@@ -560,6 +610,7 @@ function rpcError(id: string | number | null | undefined, message: string, code 
  * T3's own command. Where the Inbox cannot run that command (`t3Here` false:
  * Windows, or no `t3` on this machine) the call is the T3 thread's instead, so
  * the T3 wake puts the reply in through a saved T3 sign-in.
+ * A Codex call whose host session is a Paseo agent stays that agent's.
  * A call whose `_meta` names an Antigravity conversation is that conversation's
  * (a subagent's call, whose conversation is not its root, is not).
  *
@@ -579,7 +630,7 @@ export function fillInboxToolArguments(
 ): JsonRpc {
   if (message.method !== "tools/call" || !message.params) return message;
   const codexCall = codexThreadOfCall(message.params._meta, clientName);
-  const codexThread = codexCall && (t3Here || hostSession?.host !== INBOX_T3_HOST) ? codexCall : null;
+  const codexThread = codexCall && hostSession?.host !== INBOX_PASEO_HOST && (t3Here || hostSession?.host !== INBOX_T3_HOST) ? codexCall : null;
   if (codexThread) hostSession = { host: INBOX_CODEX_HOST, session: codexThread, name: INBOX_CODEX_NAME };
   const antigravity = codexCall ? null : antigravityConversationOfCall(message.params._meta);
   if (antigravity) hostSession = { host: INBOX_ANTIGRAVITY_HOST, session: antigravity.conversation, name: INBOX_ANTIGRAVITY_NAME };
@@ -622,11 +673,13 @@ const T3_AGENT_HOSTS = new Set(["claude-code", "pi"]);
  * session: when it names no host or that same host. In a T3 Code thread the
  * agent may be Claude or Pi naming itself so (T3 sets T3CODE_THREAD_ID for
  * every agent it runs), or Codex on a call Codex's own metadata marks as its
- * (`codexCall`): that is still the thread. Any other host it names is not
- * this session, and a reply to it must not wake the thread.
+ * (`codexCall`): that is still the thread. A Paseo agent is likewise one that
+ * names itself Claude Code or Codex. Any other host it names is not this
+ * session, and a reply to it must not wake the thread.
  */
 function adoptsHostSession(hostSession: Partial<InboxHostSession>, agentHost: unknown, codexCall = false): boolean {
   if (agentHost === undefined || agentHost === hostSession.host) return true;
+  if (hostSession.host === INBOX_PASEO_HOST) return agentHost === "claude-code" || agentHost === INBOX_CODEX_HOST;
   if (hostSession.host !== INBOX_T3_HOST || typeof agentHost !== "string") return false;
   return T3_AGENT_HOSTS.has(agentHost) || (codexCall && agentHost === INBOX_CODEX_HOST);
 }
@@ -777,7 +830,12 @@ export async function runInboxMcpShim(options: InboxMcpShimOptions): Promise<voi
     // Qwen's session and a Pi parent's are read again for each call: /clear, /new and /resume change them under the same process.
     const callHost =
       message?.method === "tools/call"
-        ? inboxShimCallSession(hostSession, inboxClaudeCallSession(inboxCallHostSession(hostSession, options.qwen, message.params?._meta, clientName), options.claude, clientName), options.piParent)
+        ? inboxPaseoCallSession(
+            inboxShimCallSession(hostSession, inboxClaudeCallSession(inboxCallHostSession(hostSession, options.qwen, message.params?._meta, clientName), options.claude, clientName), options.piParent),
+            options.paseo,
+            clientName,
+            message.params?._meta,
+          )
         : hostSession;
     if (message?.method === "tools/call" && callHost && inboxOffRefuses({ action: message.params?.name }) && isInboxSessionOffOnFile(options.dataDir, callHost.session)) {
       if (isRequest) write(JSON.stringify({ jsonrpc: "2.0", id: message.id ?? null, result: { content: [{ type: "text", text: INBOX_OFF_TOOL_TEXT }], isError: true } }));

@@ -8,6 +8,7 @@
  *
  * Keep this short. The agent reads it on every EnterPlanMode call.
  */
+import { QUESTION_CONTEXT_RULE } from './question-block';
 
 /**
  * Compose the additionalContext string for the improve-context PreToolUse handler.
@@ -72,16 +73,17 @@ Diagrams
 Code fences with \`mermaid\` or \`graphviz\` render as live diagrams. Useful for flow, state, sequence, or architecture sketches.
 
 Questions for the reviewer
-When a decision needs the reviewer, ask it as a question block. They answer in place, and the answers come back at the top of their feedback. Never send a bare question: give one to three plain sentences on what it affects and why you recommend what you do, and a screenshot (\`![alt](path)\`) if it is visual. Ask only what you cannot decide alone, about 8 at most per round. \`:::question-multi\` picks any number, \`:::question-text\` asks for free text. \`- [x]\` marks a choice as settled: use it when you resubmit with an answered question.
+When a decision needs the reviewer, ask it as a question block. They answer in place, and the answers come back at the top of their feedback. Never send a bare question. ${QUESTION_CONTEXT_RULE} Add a screenshot (\`![alt](path)\`) if it is visual. Ask only what you cannot decide alone, about 8 at most per round. \`:::question-multi\` picks any number, \`:::question-text\` asks for free text. \`- [x]\` marks a choice as settled: use it when you resubmit with an answered question.
   :::question
-  Which cache backend?
+  Where should the shop keep its cache?
 
-  Two app servers will run soon, and an in-memory cache would give each its own copy. Redis keeps one shared copy.
+  This plan moves the shop from one server to two, and the cache must be settled first. A cache is a short-lived copy of data that saves a slow lookup. Today it sits in the one server's memory; with two servers, each would keep its own copy and could show a different price.
 
-  - [ ] Redis — shared across instances
-  - [ ] In-memory — simplest, lost on restart
+  - [ ] Redis — a small extra service both servers read, so everyone sees one price; one more thing to run; can be removed later
+  - [ ] In-memory, as today — nothing new to run, but prices can differ between servers and a restart empties it; can be changed later
 
   Recommended: Redis
+  Why: a wrong price costs more than one small service.
   :::
 
 Other extras

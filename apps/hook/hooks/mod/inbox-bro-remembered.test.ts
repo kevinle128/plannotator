@@ -84,6 +84,6 @@ describe("the mod's agent tool", () => {
   })
 
   test('off: no style', () => {
-    expect(bodyOf(listWith(SERVED))).not.toContain('jargon')
+    expect(bodyOf(listWith(SERVED))).not.toContain(INBOX_BRO_LINE)
   })
 })

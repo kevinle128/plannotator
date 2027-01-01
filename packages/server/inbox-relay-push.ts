@@ -21,7 +21,7 @@ export { APNS_BODY_LIMIT, apnsBody, type InboxPushAction, type InboxPushKind, ty
 /** Sections whose rows hold up an agent's work. */
 const HOLDS_UP = new Set(["stopped", "holding"]);
 
-/** A push went out for `asked` before `by` was written: one whose alert was still held has no notice to replace (do-it.ts). */
+/** A push went out for `asked` before `by` was written: one whose alert an older version still held has no notice to replace. */
 function wasAlerted(store: InboxStore, asked: string, by: string): boolean {
   const message = store.message(asked);
   return !!message && !message.alert_held_until && (message.alerted?.seq ?? 0) < (store.messageCursor(by) ?? 0);
@@ -30,7 +30,7 @@ function wasAlerted(store: InboxStore, asked: string, by: string): boolean {
 /**
  * The summary for one agent message, or null when it pushes nothing: plain
  * news in an existing thread, a person's message, any message in a thread
- * that is snoozed now, or a kind `wanted` turns down (no phone takes it).
+ * that is snoozed now a failed turn in a thread still in the Done list (`inDone`), or a kind `wanted` turns down (no phone takes it).
  * The kind is worked out from the message alone first; only a message that
  * pushes reads `rows` (the list's rows as the window places them, launched
  * sessions decorated) for the badge and `time_sensitive`.
@@ -40,6 +40,7 @@ export function inboxPushSummary(
   messageId: string,
   rows: () => readonly InboxListRow[],
   wanted: (kind: InboxPushKind) => boolean = () => true,
+  inDone: (threadId: string) => boolean = () => false,
 ): InboxPushPlaintext | null {
   const message = store.message(messageId);
   if (!message || !isAgentAuthor(message.author) || message.super_event) return null;
@@ -51,7 +52,7 @@ export function inboxPushSummary(
     subject: "",
     project: "",
     agent: "",
-    // One whose alert waited (do-it.ts) may have lost its questions since: it pushes for those still open.
+    // One whose alert an older version held may have lost its questions since: it pushes for those still open.
     questions: store.questionsOf(messageId).filter((q) => !message.alerted || q.state === "open"),
     permission: isInboxPermissionSession(message.author.session),
     turn_error: message.turn_error === true && message.resolved_at === null,
@@ -61,7 +62,7 @@ export function inboxPushSummary(
     badge: 0,
   };
   const kind = inboxPushKind(facts);
-  if (!kind || !wanted(kind)) return null;
+  if (!kind || !wanted(kind) || (facts.turn_error && !facts.replaces && inDone(message.thread_id))) return null;
   const listed = rows();
   const own = listed.find((row) => row.thread_id === message.thread_id);
   return inboxPushPlaintext({

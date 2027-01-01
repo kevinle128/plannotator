@@ -16,20 +16,21 @@ A question is a `:::question` block. Blank lines between the parts are recommend
 
 ```markdown
 :::question
-Where should losing conflict versions be kept?
+When two phones edit one note offline, what happens to the edit that loses?
 
-Last-write-wins silently drops the loser unless we keep it somewhere.
+You asked for offline notes; this is the last choice before they ship. Today the later save wins and the other text is lost.
 
-- [ ] Nowhere — accept silent loss for v1
-- [ ] Local only, purged after 30 days — cheap, no server change
-- [ ] Server-side per user — survives reinstall, needs a retention policy
+- [ ] Leave it — nothing to build; lost text never comes back
+- [ ] Keep it on the phone for 30 days — they can restore it; a reinstall wipes it; easy to drop later
+- [ ] Keep it on our server — survives a reinstall; we hold more private text; can be deleted later
 
-Recommended: Local only, purged after 30 days
+Recommended: Keep it on the phone for 30 days
+Why: it saves the text with no server work.
 :::
 ```
 
 - `:::question` asks for one choice. `:::question-multi` accepts any number of choices. `:::question-text` asks for free text.
-- The first line is the question. Other lines before the choices are context. Agents are told never to send a bare question: a sentence or three on what the choice affects, what they know, and why they recommend what they do.
+- The first line is the question. Other lines before the choices are context. Agents are told to make each question clear on its own: what the work is and why they ask now, how it is today, what each choice gives, costs or risks and whether it can be undone, and what they recommend and why.
 - `Recommended:` names the agent's recommendation. It matches a choice by its label, or by the start of it (`Recommended: Unpin it` matches `- Unpin it: the toast says so`). If it matches no choice, or the start of more than one, Plannotator adds it to the list as one more answer, tagged Recommended, right before **Other…**. Picking it, or **Accept recommended**, answers with that text.
 - `- [x]` marks a choice as already settled. Agents use it when they resubmit a plan with a question you already answered.
 

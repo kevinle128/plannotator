@@ -157,7 +157,7 @@ export function planFolds(messages: readonly InboxMessageWire[], fresh: Readonly
     early = [];
   };
   messages.forEach((message, index) => {
-    const pick = holdsUnsentPick(message) || message.approval_waits === true || message.no_turn !== undefined || holdsRunCard(message) || startWithdrawn(message);
+    const pick = holdsUnsentPick(message) || message.approval_waits === true || message.no_turn !== undefined || message.stuck !== undefined || holdsRunCard(message) || startWithdrawn(message);
     if (many && index >= firstNew && index < newestFrom) {
       flush();
       if (pick) {
@@ -526,8 +526,22 @@ export function firstWords(markdown: string, max = 240, enough = Infinity): stri
   }
   const joined = lines.join(' ');
   // Past `enough` the words are never shown: a long paragraph is cleaned only as far as that.
-  const text = cleanInline(joined.length > enough ? sliceText(joined, enough) : joined).replace(/\s+/g, ' ').trim();
-  return cutAtWord(text, max);
+  const shown = joined.length > enough ? cutKept(joined, enough) : joined;
+  const text = cleanInline(shown).replace(/\s+/g, ' ').trim();
+  // Links and marks can take the kept part under `max`: there is more, so it ends in "…" all the same.
+  return shown !== joined && text && text.length <= max ? `${text.replace(/[\s,;:.]+$/, '')}…` : cutAtWord(text, max);
+}
+
+/** The first `enough` characters, never ending inside a word, a picture or a link's address. */
+function cutKept(joined: string, enough: number): string {
+  const cut = sliceText(joined, enough);
+  const whole = withoutCutMark(cut);
+  return whole !== cut || /\s/.test(joined[cut.length]!) ? whole : cut.replace(/\s\S*$/, '');
+}
+
+/** `text` cut inside a picture or a link's address: the picture goes, the link keeps its label, never their raw marks. */
+function withoutCutMark(text: string): string {
+  return text.replace(/!\[[^\]]*(?:\](?:\([^)]*)?)?$/, '').replace(/\[([^[\]]*)\]\([^)]*$/, '$1');
 }
 
 /** With `enough`, the most lines `firstWords` reads (a body of thousands of short lines, or fences, stays bounded). */
@@ -589,6 +603,6 @@ export function isDelivered(message: InboxMessageWire, root: InboxMessageWire): 
 
 // A list row's grey line (inbox-row-preview.ts), through this subpath: core 0.25.22 is published, and a new subpath
 // would need a core release (packages/ui smoke:package), as inbox-rows-words goes through inbox-types.
-export { INBOX_ROW_PREVIEW_MAX, inboxRowPreview, inboxRowPreviewParts, inboxRowPreviewWords, type InboxRowPreviewInput, type InboxRowPreviewQuestion } from './inbox-row-preview';
+export { INBOX_ROW_PREVIEW_MAX, inboxRowPreview, inboxRowPreviewParts, inboxRowPreviewWords, inboxRowSubjectLine, type InboxRowPreviewInput, type InboxRowPreviewQuestion } from './inbox-row-preview';
 // A skill emoji's reply as the person reads it (inbox-skill-reaction.ts), through this subpath for the same reason.
 export { skillReactionShownBody, skillReactionText } from './inbox-skill-reaction';

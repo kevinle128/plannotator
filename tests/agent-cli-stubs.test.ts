@@ -9,7 +9,8 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
-import { AGENT_SPECS, type AgentEnvironment } from "../packages/server/inbox-agents";
+import { AGENT_SPECS, createAgentEnvironmentFor, type AgentEnvironment } from "../packages/server/inbox-agents";
+import { sendToPaseo } from "../packages/server/inbox-paseo";
 import { MARKER_ENGINES } from "../packages/server/marker-review";
 import { AGENT_CLIS, agentCliCalls, WINDOW_READS, writeAgentCliStubs } from "./e2e/agent-cli-stubs";
 import { OPENCODE_USAGE_ARGS } from "../packages/server/inbox-opencode-usage";
@@ -112,6 +113,17 @@ describe("a stub", () => {
     expect(run.status).toBe(127);
     expect(run.stdout).toBe("");
     expect(agentCliCalls(dir)).toEqual(["codex --version"]);
+  });
+
+  // An unclear answer is sent a second time and then kept as maybe sent; a stub took nothing.
+  test.skipIf(process.platform === "win32")("answers a `paseo send` as taken by nobody", async () => {
+    const dir = writeAgentCliStubs(join(mkdtempSync(join(tmpdir(), "agent-cli-stubs-")), "bin"));
+    tempDirs.push(resolve(dir, ".."));
+    const environment = createAgentEnvironmentFor({ platform: process.platform, homeDir: dir, env: { HOME: dir, PATH: dir } });
+    const sent = await sendToPaseo({ environment, program: join(dir, "paseo"), agent: "7c1e4b0a-2f9d-4a6b-8c3e-5d1f7a9b2c4e", messageId: "msg_01", text: "Yes.", timeoutMs: 5_000 });
+    expect(sent.result).toBe("no_daemon");
+    expect(agentCliCalls(dir)).toHaveLength(1);
+    expect(agentCliCalls(dir)[0]).toStartWith("paseo send ");
   });
 });
 

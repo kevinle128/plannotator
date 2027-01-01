@@ -5,9 +5,12 @@
  * from a script nothing wakes. Only the rule (inbox-call-command.test.ts proves the command through a real Inbox).
  */
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { InboxRegistryEntry } from "@plannotator/shared/inbox/registry";
 import { inboxCallerOf, inboxShellAgentOf, runInboxCallCommand } from "./inbox-call-command";
-import { fillInboxToolArguments, inboxHostSessionFromEnv } from "./inbox-mcp-shim";
+import { fillInboxToolArguments, inboxClaudeMcpSessionFromEnv, inboxHostSessionFromEnv, inboxPaseoAgentFromEnv, runInboxMcpShim } from "./inbox-mcp-shim";
 
 const caller = (flag: string | null, env: Record<string, string>) => {
   const answer = inboxCallerOf(flag, env);
@@ -171,4 +174,109 @@ test("inbox call resolve_message with moved_to sends --session's session, with n
   } finally {
     stub.stop(true);
   }
+});
+
+const PASEO = "7c1e4b0a-2f9d-4a6b-8c3e-5d1f7a9b2c4e";
+const THREAD = "019a7d3e-5c1b-7f20-9b8e-2d4c6a8e0f13";
+const inPaseo = (name: string) => ({ host: "paseo", session: PASEO, name });
+
+test("a Claude or Codex shell in Paseo is that Paseo agent, by the agent's own name, with or without --session", () => {
+  expect(caller(null, { PASEO_AGENT_ID: PASEO, CLAUDECODE: "1" })).toEqual(inPaseo("Claude Code"));
+  expect(caller(null, { PASEO_AGENT_ID: PASEO, CODEX_THREAD_ID: THREAD })).toEqual(inPaseo("Codex"));
+  // As a Tidy's wake gives it, and the bare id.
+  for (const env of [{ PASEO_AGENT_ID: PASEO, CLAUDECODE: "1" }, { PASEO_AGENT_ID: PASEO, CODEX_THREAD_ID: THREAD }] as Record<string, string>[]) {
+    const own = caller(null, env);
+    expect(caller(`paseo:${PASEO}`, env)).toEqual(own);
+    expect(caller(PASEO, env)).toEqual(own);
+  }
+});
+
+test("a shell that is both Claude Code and Codex in Paseo is still refused as ambiguous", () => {
+  expect(caller(null, { PASEO_AGENT_ID: PASEO, CLAUDECODE: "1", CODEX_THREAD_ID: THREAD })).toBe("session_ambiguous");
+});
+
+test("a tag, a T3 thread, a Pi session or another agent beside a Paseo id answers as without it", () => {
+  const others: Record<string, string>[] = [
+    { CLAUDECODE: "1", PLANNOTATOR_SESSION_TAG: "claude-code:ses-ops" },
+    { CLAUDECODE: "1", T3CODE_THREAD_ID: "0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e" },
+    { PI_SESSION_ID: "ses-pi" },
+    { CLAUDECODE: "1", PI_SESSION_ID: "ses-pi" },
+    { CLAUDECODE: "1", QWEN_CODE: "1" },
+    { CLAUDECODE: "1", OPENCODE: "1" },
+    { CODEX_THREAD_ID: THREAD, GEMINI_CLI: "1" },
+  ];
+  for (const env of others) expect(inboxCallerOf(null, { ...env, PASEO_AGENT_ID: PASEO })).toEqual(inboxCallerOf(null, env));
+});
+
+test("a Paseo id that is not a whole UUID, or alone in a plain shell, changes nothing", () => {
+  for (const id of [PASEO.slice(0, 8), "my agent", `${PASEO}x`]) {
+    for (const env of [{ CLAUDECODE: "1" }, { CODEX_THREAD_ID: THREAD }] as Record<string, string>[]) {
+      expect(inboxCallerOf(null, { ...env, PASEO_AGENT_ID: id })).toEqual(inboxCallerOf(null, env));
+    }
+  }
+  expect(caller(null, { PASEO_AGENT_ID: PASEO })).toBeNull();
+});
+
+/** The author one shim process files each call as: `initialize` as `clientName`, then `send_message` with each of `calls`. */
+async function shimAuthors(env: Record<string, string>, clientName: string, calls: Record<string, unknown>[], meta?: Record<string, unknown>) {
+  const reached: Record<string, unknown>[] = [];
+  const stub = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      const message = (await request.json()) as { id?: number; method?: string; params?: { arguments?: Record<string, unknown> } };
+      if (message.method === "tools/call") reached.push(message.params?.arguments ?? {});
+      if (message.id === undefined) return new Response(null, { status: 202 });
+      return Response.json({ jsonrpc: "2.0", id: message.id, result: message.method === "initialize" ? { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "stub", version: "0" } } : { content: [] } });
+    },
+  });
+  const dataDir = mkdtempSync(join(tmpdir(), "shim-paseo-"));
+  try {
+    const lines = [
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: clientName, version: "1" } } },
+      ...calls.map((args, index) => ({ jsonrpc: "2.0", id: index + 2, method: "tools/call", params: { name: "send_message", arguments: args, ...(meta ? { _meta: meta } : {}) } })),
+    ];
+    await runInboxMcpShim({
+      dataDir,
+      cwd: "/work/app",
+      ensureRunning: async () => ({ v: 1, pid: process.pid, port: stub.port, url: "", version: "test", token: "t", serverSession: "s", startedAt: "" }) as never,
+      hostSession: inboxHostSessionFromEnv(env),
+      claude: inboxClaudeMcpSessionFromEnv(env),
+      paseo: inboxPaseoAgentFromEnv(env),
+      input: new ReadableStream<Uint8Array>({
+        async start(controller) {
+          for (const line of lines) {
+            controller.enqueue(new TextEncoder().encode(`${JSON.stringify(line)}\n`));
+            await Bun.sleep(20);
+          }
+          controller.close();
+        },
+      }),
+      write: () => {},
+    });
+    return reached.map((args) => ({ host: args.agent_host, session: args.agent_session, name: args.agent_name }));
+  } finally {
+    stub.stop(true);
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+}
+
+const CLAUDE_SESSION = "3f2b8c1e-7a4d-4e9b-9c2a-5d6e7f8a9b0c";
+const CLAUDE_MCP = { CLAUDECODE: "1", CLAUDE_CODE_SESSION_ID: CLAUDE_SESSION };
+
+test("the MCP entry of an agent in Paseo sends as the Paseo agent, over the client's own session or thread", async () => {
+  const send = { reply_to: "msg_01", body: "b" };
+  const claude = await shimAuthors({ ...CLAUDE_MCP, PASEO_AGENT_ID: PASEO }, "claude-code", [send, { ...send, agent_host: "claude-code" }]);
+  expect(claude).toEqual([inPaseo("Claude Code"), inPaseo("Claude Code")]);
+  // Codex gives its MCP servers no marker of its own: the call says it is Codex.
+  const codex = await shimAuthors({ PASEO_AGENT_ID: PASEO }, "codex-mcp-client", [send, { ...send, agent_host: "codex" }], { threadId: THREAD });
+  expect(codex.map(({ host, session }) => ({ host, session }))).toEqual([{ host: "paseo", session: PASEO }, { host: "paseo", session: PASEO }]);
+  expect(codex[0]!.name).toBe("Codex");
+});
+
+test("without a Paseo id, or with a tag beside it, the MCP entry sends as before", async () => {
+  const send = { reply_to: "msg_01", body: "b" };
+  expect(await shimAuthors(CLAUDE_MCP, "claude-code", [send])).toEqual([{ host: "claude-code", session: CLAUDE_SESSION, name: "Claude Code" }]);
+  expect(await shimAuthors({}, "codex-mcp-client", [send], { threadId: THREAD })).toEqual([{ host: "codex", session: THREAD, name: "Codex" }]);
+  expect(await shimAuthors({ PASEO_AGENT_ID: PASEO, PLANNOTATOR_SESSION_TAG: `codex:${THREAD}` }, "codex-mcp-client", [send], { threadId: THREAD })).toEqual([{ host: "codex", session: THREAD, name: "Codex" }]);
 });
