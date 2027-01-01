@@ -15,6 +15,7 @@ export type { StartThreadInput };
 import type { InboxExperimentalSettings } from './data/experimentalSettings';
 import type { InboxCloudAgentView, InboxCloudPreset, InboxCloudSetup } from '@plannotator/core/inbox-cloud';
 import type { InboxSidebarLayout } from '@plannotator/core/inbox-sidebar';
+import type { InboxPaseoStatus } from '@plannotator/core/inbox-types';
 import { inboxCommentPicture, type DecisionDataSummary, type InboxActionOutcome, type InboxAgentFaceChange, type InboxComposeSession, type InboxPriorityBefore, type InboxPullAsk, type InboxRecipientTag, type InboxPullRiskAuto, type InboxFileContents, type InboxPullDetailsAnswer, type InboxPullDiffAnswer, type InboxPullDiffScope, type InboxPullRiskAnswer, type InboxPullRiskModels, type InboxPullsAnswer, type InboxReviewChanges, type InboxReviewChangesAnswer, type InboxReviewLinkAnswer, type InboxReviewsAnswer, type InboxTidyPlan, type InboxTidyRun, type InboxActivityModel, type InboxAskReasonField } from '@plannotator/core/inbox-types';
 import type { InboxAttachmentVerdictReply, InboxAttachmentViewDigest, InboxShowMeTarget } from '@plannotator/core/inbox-review';
 import type { SystemSetup, SystemSetupAnswer, SystemSetupInput } from '@plannotator/core/inbox-system-setup';
@@ -1866,6 +1867,8 @@ export const inboxApi = {
   machineAccounts: (machine: string, fresh = false) => get<InboxMachineAccountsRead>(inboxUrl(`/accounts/${encodeURIComponent(machine)}`, fresh ? 'fresh=1' : undefined)),
   /** Settings → Agents and the agent-note dialog (packages/server/inbox-agents.ts, inbox-agent-notes.ts). */
   agents: () => get<InboxAgentsModel>(inboxUrl('/agents')),
+  /** Settings → Agents' Paseo row (packages/server/inbox-paseo-settings.ts): runs `paseo`, so not part of `agents`. */
+  paseoStatus: () => get<InboxPaseoStatus>(inboxUrl('/agents/paseo')),
   saveAgent: (agent: InboxAgentId, change: { reach?: boolean; reminder?: boolean; note?: boolean }) =>
     post<InboxAgentsModel>(inboxUrl('/agents'), { agent, ...change }),
   /** The note dialog's answer: `add` the ticked agents; `asked` the agents it showed (each asked once); `seen` its band showed the last run's news. */

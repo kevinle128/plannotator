@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { loadConfig } from "@plannotator/shared/config";
 import { createFakeAgents, type FakeAgents } from "../../tests/helpers/fake-agents";
+import { createFakePaseo } from "../../tests/helpers/fake-paseo";
 import { writeOldConfig } from "../../tests/helpers/saved-config";
 import { startInboxServer, type InboxServer } from "./inbox";
 import { INBOX_NOTE_START } from "./inbox-agent-notes";
@@ -693,4 +694,43 @@ test("Cursor's note is copied by hand: the card answers it as shown to copy only
   expect(note).toMatchObject({ state: "manual", path: null, create: false });
   expect(note.reason).toContain("Customize → Rules");
   expect((await post(found, "/api/inbox/agents", { agent: "cursor", note: true })).status).toBe(422);
+});
+
+test("the agents read starts no `paseo`, and answers while the Paseo check waits on one that hangs", async () => {
+  const paseo = createFakePaseo();
+  try {
+    paseo.checks({ help: "hangs" });
+    const s = await start({ PATH: `${paseo.bin}:/usr/bin:/bin` });
+    await get(s);
+    expect(paseo.calls()).toEqual([]);
+    let answered = false;
+    const check = fetch(url(s, "/api/inbox/agents/paseo")).then((response) => {
+      answered = true;
+      return response.json();
+    });
+    for (let waited = 0; paseo.calls().length === 0 && waited < 8_000; waited += 20) await Bun.sleep(20);
+    expect((await get(s)).agents.length).toBeGreaterThan(0);
+    expect(answered).toBe(false);
+    // inbox-guard: own child (the fake `paseo` this test's check started)
+    process.kill(paseo.calls()[0]!.pid, "SIGKILL");
+    expect(await check).toEqual({ state: "unknown" });
+    expect(paseo.calls().map((call) => call.command)).toEqual(["help"]);
+  } finally {
+    paseo.remove();
+  }
+});
+
+test("the Paseo check finds the app's own program, as the sending does, with none on PATH", async () => {
+  const paseo = createFakePaseo();
+  try {
+    server = await startInboxServer({
+      dataDir,
+      selfCommand: ["/opt/plannotator"],
+      agentEnvironment: createAgentEnvironmentFor({ platform: "linux", homeDir: fake.home, env: { HOME: fake.home, PATH: "/usr/bin:/bin" } }),
+      paseoWake: { appProgram: paseo.program },
+    });
+    expect(await (await fetch(url(server, "/api/inbox/agents/paseo"))).json()).toEqual({ state: "connected" });
+  } finally {
+    paseo.remove();
+  }
 });

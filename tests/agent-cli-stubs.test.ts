@@ -11,13 +11,18 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { AGENT_SPECS, createAgentEnvironmentFor, type AgentEnvironment } from "../packages/server/inbox-agents";
 import { sendToPaseo } from "../packages/server/inbox-paseo";
+import { paseoSettingsStatus } from "../packages/server/inbox-paseo-settings";
 import { MARKER_ENGINES } from "../packages/server/marker-review";
-import { AGENT_CLIS, agentCliCalls, WINDOW_READS, writeAgentCliStubs } from "./e2e/agent-cli-stubs";
+import guardAgentClis, { AGENT_CLI_STUBS_ENV, AGENT_CLIS, agentCliCalls, WINDOW_READS, writeAgentCliStubs } from "./e2e/agent-cli-stubs";
 import { OPENCODE_USAGE_ARGS } from "../packages/server/inbox-opencode-usage";
 import { CLAUDE_USAGE_ARGS } from "../packages/server/inbox-claude-usage";
 import { codexAskAiConfigArgs } from "../packages/ai/providers/ask-ai-env";
 import { stubbedAgentClis } from "./helpers/agent-cli-guard";
+import { createFakePaseo } from "./helpers/fake-paseo";
+import { realProcessTimeout } from "./helpers/real-process-timeout";
 import { GH_TRIPWIRE_BIN } from "./setup/gh-tripwire";
+
+realProcessTimeout();
 
 const repoRoot = resolve(import.meta.dir, "..");
 /** A Codex config whose Inbox entry is a `url`. */
@@ -98,11 +103,59 @@ describe("the agent CLI stubs cover", () => {
   });
 });
 
+/** The calls Settings' Paseo row makes, from a real run of its check against a fake `paseo`. */
+async function paseoRowReads(): Promise<string[]> {
+  const fake = createFakePaseo();
+  try {
+    await paseoSettingsStatus(createAgentEnvironmentFor({ platform: process.platform, homeDir: fake.root, env: { HOME: fake.root, PATH: fake.bin } }), null);
+    return fake.calls().map((call) => ["paseo", ...call.argv].join(" "));
+  } finally {
+    fake.remove();
+  }
+}
+
+/** The end of an e2e run whose specs made these `paseo` calls, each through the guard's own stub. */
+async function endOfRunAfter(...calls: (readonly string[])[]): Promise<void> {
+  const before = { PATH: process.env.PATH, stubs: process.env[AGENT_CLI_STUBS_ENV] };
+  try {
+    delete process.env[AGENT_CLI_STUBS_ENV];
+    const end = await guardAgentClis();
+    const dir = process.env[AGENT_CLI_STUBS_ENV]!;
+    tempDirs.push(dir);
+    for (const args of calls) expect(spawnSync(join(dir, "paseo"), [...args]).status).toBe(127);
+    await end();
+  } finally {
+    process.env.PATH = before.PATH;
+    if (before.stubs === undefined) delete process.env[AGENT_CLI_STUBS_ENV];
+    else process.env[AGENT_CLI_STUBS_ENV] = before.stubs;
+  }
+}
+
 describe("the e2e guard lets through", () => {
   // A changed read would no longer match, and every spec whose Inbox has the runner's PATH would fail the run.
-  test("only the window's usage reads, exactly as the server makes them", () => {
-    expect([...WINDOW_READS].sort()).toEqual([["claude", ...CLAUDE_USAGE_ARGS].join(" "), ...["opencode2", "opencode"].map((bin) => [bin, ...OPENCODE_USAGE_ARGS].join(" ")), "agy --version", ...[[], [INBOX_ENTRY]].map((texts) => ["codex", ...codexAskAiConfigArgs(texts), "app-server"].join(" "))].sort());
+  test.skipIf(process.platform === "win32")("only the window's usage reads and the Paseo row's two reads, exactly as the server makes them", async () => {
+    expect([...WINDOW_READS].sort()).toEqual([...(await paseoRowReads()), ["claude", ...CLAUDE_USAGE_ARGS].join(" "), ...["opencode2", "opencode"].map((bin) => [bin, ...OPENCODE_USAGE_ARGS].join(" ")), "agy --version", ...[[], [INBOX_ENTRY]].map((texts) => ["codex", ...codexAskAiConfigArgs(texts), "app-server"].join(" "))].sort());
   });
+});
+
+describe.skipIf(process.platform === "win32")("the end of an e2e run", () => {
+  const reads = [["send", "--help"], ["daemon", "status", "--json"]];
+  const agent = "7c1e4b0a-2f9d-4a6b-8c3e-5d1f7a9b2c4e";
+
+  test("passes after the Paseo row's two reads", async () => {
+    await expect(endOfRunAfter(...reads)).resolves.toBeUndefined();
+  });
+
+  for (const [what, args] of [
+    ["a send", ["send", agent, "Yes."]],
+    ["the help read with one more argument", ["send", "--help", agent]],
+  ] as const) {
+    test(`fails on ${what} after those reads, and names that call alone`, async () => {
+      const error = await endOfRunAfter(...reads, args).then(() => null, (cause: Error) => cause);
+      // The lines between the message's first and last are the calls it refused.
+      expect(error?.message.split("\n").slice(1, -1)).toEqual([`  paseo ${args.join(" ")}`]);
+    });
+  }
 });
 
 describe("a stub", () => {

@@ -384,6 +384,7 @@ import { antigravityLaunchOn } from "./inbox-launch-antigravity";
 import { createT3Local, INBOX_T3_PROBE_MS, type T3Route } from "./inbox-t3-local";
 import { createT3CodexThreads, createT3ThreadStates, createT3Turns, T3_TURNS_READ_MS, t3AgentListed, t3SessionBusyOf, t3ThreadOfSession, t3ThreadRuns, t3TurnsHomeOf, t3WarmSessions } from "./inbox-t3-turns";
 import { t3SettingsStatus } from "./inbox-t3-settings";
+import { paseoSettingsStatus } from "./inbox-paseo-settings";
 import { createInboxVoice } from "./inbox-voice";
 import { createInboxQwenWake, type InboxQwenWake } from "./inbox-qwen-wake";
 import { createInboxPaseoWake, PASEO_APP_PROGRAM, type InboxPaseoClock, type InboxPaseoWake } from "./inbox-paseo";
@@ -7236,6 +7237,11 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
 
   // The same wake for a Claude Code or Codex agent in Paseo: its items go into its session with `paseo send`
   // (inbox-paseo.ts). The app's own `paseo` only for the person's Inbox: a test's finds the fake on its PATH.
+  // Settings' Paseo check reads the same options, so it speaks of the program a send uses.
+  const paseoOptions = {
+    appProgram: !options.agentEnvironment && !process.env.PLANNOTATOR_TEST_SANDBOX && process.env.NODE_ENV !== "test" ? PASEO_APP_PROGRAM : null,
+    ...options.paseoWake,
+  };
   const paseoWake = createInboxPaseoWake({
     store: farHosts.store,
     environment: agentEnvironment,
@@ -7243,8 +7249,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     // What a message says can come from the launch engine, which is made below.
     hold: (session) => !launchReady || offHold(session),
     skip: (item) => withdrawnTidy(item),
-    appProgram: !options.agentEnvironment && !process.env.PLANNOTATOR_TEST_SANDBOX && process.env.NODE_ENV !== "test" ? PASEO_APP_PROGRAM : null,
-    ...options.paseoWake,
+    ...paseoOptions,
   });
 
   // The same wake for an Antigravity session New message started: the person's items go in as a turn over the
@@ -11945,6 +11950,14 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
         // computer: a window on another device (the tailnet, a phone's door) is never told about it.
         const agentsJson = <T extends Parameters<typeof oldClaudeCodeHere>[0]>(model: T) => json(oldClaudeCodeHere(model, thisComputersWindow(req, via)));
         if (path === "/api/inbox/agents" && req.method === "GET") return agentsJson(await agentsModel());
+        // Apart from the agents read, which the open section repeats every few seconds: this one starts two programs.
+        if (path === "/api/inbox/agents/paseo" && req.method === "GET") {
+          // So no other site's page may make it.
+          if (!isSameOriginOrNoOrigin(origin, req.headers.get("host") ?? "", req.headers.get("sec-fetch-site"))) {
+            return json({ error: "Cross-origin requests are not accepted.", code: "cross_origin" }, 403);
+          }
+          return json(await paseoSettingsStatus(agentEnvironment, paseoOptions.appProgram));
+        }
         if (req.method !== "POST") return json({ error: "Use POST." }, 405);
         const body = await readBody(req);
         if (checkServerSession(body, serverSession) === "mismatch") return json(serverSessionMismatchBody(INBOX_SERVER_SESSION_MISMATCH_ERROR), 409);

@@ -87,7 +87,7 @@ test.skipIf(!hasDom)('no T3 Code group when T3 Code is not on this computer, or 
 
 test.skipIf(!hasDom)("its command here and T3 open: replies arrive as a new turn, Connected, no fix; the group follows Codex's", () => {
   const el = agents(model({ local: true, open: true, sign_in: 'none' }));
-  expect([...el.querySelectorAll('[data-agent]')].map((g) => g.getAttribute('data-agent'))).toEqual(['claude-code', 'codex', 't3', 'pi']);
+  expect([...el.querySelectorAll('[data-agent]')].map((g) => g.getAttribute('data-agent'))).toEqual(['claude-code', 'codex', 't3', 'paseo', 'pi']);
   // T3 Code's own logo, not the neutral code glyph.
   expect(t3Group(el)!.querySelector('.ib-aghead .ib-mk [data-mark="t3"]')).not.toBeNull();
   expect(read(t3Group(el)!)).toEqual({

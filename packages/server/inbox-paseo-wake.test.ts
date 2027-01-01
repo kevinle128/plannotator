@@ -4,7 +4,7 @@
  * does for them; the Inbox's waits go by a test clock.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
@@ -366,6 +366,94 @@ describe("an answer to a Paseo agent", () => {
     expect([text.indexOf("First."), text.indexOf("Second."), text.indexOf("Third.")].every((at, index, all) => at >= 0 && (index === 0 || at > all[index - 1]!))).toBe(true);
     expect(w.fake.sends()[0]!.argv).toContain(ids[2]!);
     for (const id of ids) expect((await message(server, sent.thread_id, id)).delivery).toMatchObject({ session: A });
+  });
+
+  // Settings says waiting answers go in "within 10 minutes" of starting Paseo: no wait between two tries is longer.
+  const WAITS_S = [30, 60, 120, 240, 480, 600, 600, 600];
+
+  for (const [index, seconds] of WAITS_S.entries()) {
+    test(`Paseo started just after failed try ${index + 1}: the answer goes at the next try, ${seconds} s later, once`, async () => {
+      const w = await world();
+      const server = await w.start();
+      const sent = await ask(w, server, A, "Ship the worker today?");
+      w.fake.daemon(false);
+      const answer = await reply(server, sent.message_id, "Yes.");
+      await sends(w, 1);
+      await settle(server);
+      for (const earlier of WAITS_S.slice(0, index)) {
+        w.clock.advance(earlier * 1000);
+        await settle(server);
+      }
+      expect(w.fake.sends()).toHaveLength(index + 1);
+
+      w.fake.daemon(true);
+      w.clock.advance((seconds - 1) * 1000);
+      await settle(server);
+      expect(w.fake.sends()).toHaveLength(index + 1);
+      w.clock.advance(1000);
+      await settle(server);
+      expect(w.fake.turns()).toHaveLength(1);
+      w.clock.advance(600_000);
+      await settle(server);
+      expect(w.fake.sends()).toHaveLength(index + 2);
+      expect((await message(server, sent.thread_id, answer)).delivery).toMatchObject({ session: A });
+    });
+  }
+
+  const inOrder = (text: string, words: string[]) => words.map((word) => text.indexOf(word)).every((at, index, all) => at >= 0 && (index === 0 || at > all[index - 1]!));
+
+  for (const how of ["Paseo starts", "a new Inbox finds Paseo running"] as const) {
+    test(`three answers waiting for one agent all go, in their order and once, when ${how}`, async () => {
+      const w = await world();
+      let server = await w.start();
+      const sent = await ask(w, server, A, "Ship the worker today?");
+      w.fake.daemon(false);
+      const ids = [await reply(server, sent.message_id, "First.")];
+      await sends(w, 1);
+      await settle(server);
+      ids.push(await reply(server, sent.message_id, "Second."), await reply(server, sent.message_id, "Third."));
+      await settle(server);
+      expect(w.fake.turns()).toEqual([]);
+
+      if (how === "Paseo starts") {
+        w.fake.daemon(true);
+        w.clock.advance(30_000);
+      } else {
+        server.stop();
+        w.fake.daemon(true);
+        server = await w.start();
+      }
+      await settle(server);
+      expect(w.fake.turns()).toHaveLength(1);
+      w.clock.advance(600_000);
+      await settle(server);
+      expect(w.fake.turns()).toHaveLength(1);
+      expect(inOrder(w.fake.turns()[0]!.text, ["First.", "Second.", "Third."])).toBe(true);
+      for (const id of ids) expect((await message(server, sent.thread_id, id)).delivery).toMatchObject({ session: A });
+    });
+  }
+
+  test("no `paseo` for the first two tries, then it is there: the answer goes at the next try, once", async () => {
+    const w = await world();
+    const server = await w.start();
+    const sent = await ask(w, server, A, "Ship the worker today?");
+    renameSync(w.fake.program, `${w.fake.program}.gone`);
+    const answer = await reply(server, sent.message_id, "Yes.");
+    await settle(server);
+    w.clock.advance(30_000);
+    await settle(server);
+
+    renameSync(`${w.fake.program}.gone`, w.fake.program);
+    w.clock.advance(59_000);
+    await settle(server);
+    expect(w.fake.sends()).toEqual([]);
+    w.clock.advance(1000);
+    await settle(server);
+    expect(w.fake.turns()).toHaveLength(1);
+    w.clock.advance(600_000);
+    await settle(server);
+    expect(w.fake.turns()).toHaveLength(1);
+    expect((await message(server, sent.thread_id, answer)).delivery).toMatchObject({ session: A });
   });
 
   test("a Codex agent in Paseo gets it through paseo alone: no codex queue, and no Codex status for its session", async () => {
